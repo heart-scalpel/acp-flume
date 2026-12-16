@@ -178,7 +178,7 @@ class _Grounding(AgentMiddleware[AgentState, Run]):
                 tools=[], messages=[HumanMessage(content=prompt)], system_message=SystemMessage(content=_ANSWER)
             )
         )
-        refs = set(re.findall(r"\[(\d+)\]", response.result[0].text))
+        refs = set(re.findall(r"\[([^\[\]]*)\]", response.result[0].text))
         if not refs or not refs <= ids:
             raise ModelError("Missing or unknown evidence ID")
         return response

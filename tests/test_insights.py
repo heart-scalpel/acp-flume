@@ -90,7 +90,7 @@ async def test_no_evidence_skips_generation(workspace: httpx.AsyncClient, select
     assert result.usage.model_calls == 1
 
 
-@pytest.mark.parametrize("answer", ["no citation", "错误 [999]", "有问题 [42] [43]"])
+@pytest.mark.parametrize("answer", ["no citation", "错误 [999]", "有问题 [42] [43]", "错误组合 [42] [42, 999]"])
 async def test_uncited_or_out_of_sample_text_is_never_streamed(workspace: httpx.AsyncClient, answer: str) -> None:
     model = Script(responses=[propose(call("read_issues", "a", limit=1)), AIMessage(content=answer)])
     events = []
