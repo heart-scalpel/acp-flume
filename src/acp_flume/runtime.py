@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse, ToolCallRequest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolCall, ToolMessage
 from langchain_core.messages.ai import UsageMetadata, add_usage
 from langchain_core.tools import BaseTool, ToolException
 from langgraph.types import Command
@@ -30,7 +30,7 @@ class Run:
         default_factory=lambda: UsageMetadata(input_tokens=0, output_tokens=0, total_tokens=0)
     )
     calls: Counter[str] = field(default_factory=Counter)
-    call_ids: set[str] = field(default_factory=set)
+    approved: dict[str, str | None] = field(default_factory=dict)
 
     def usage(self) -> Usage:
         return Usage(
@@ -44,20 +44,36 @@ class Run:
         )
 
 
+def _signature(call: ToolCall) -> str:
+    return json.dumps([call["name"], call["args"]], sort_keys=True, allow_nan=False)
+
+
+def _observation(result: ToolMessage | Command[str], call_id: str) -> ToolMessage:
+    if isinstance(result, ToolMessage):
+        return result
+    if isinstance(result, Command) and isinstance(result.update, dict):
+        for msg in result.update.get("messages", ()):
+            if isinstance(msg, ToolMessage) and msg.tool_call_id == call_id:
+                return msg
+    raise TypeError("Expected a ToolMessage or a Command containing its ToolMessage")
+
+
 class RunPolicy(AgentMiddleware[AgentState, Run]):
     def __init__(self, limits: Limits) -> None:
         self.limits = limits
 
-    def _check_batch(self, run: Run, message: AIMessage, visible: set[str]) -> None:
+    def _check_batch(self, run: Run, message: AIMessage, visible: dict[str, BaseTool]) -> None:
         """Admit the entire batch before LangGraph fans out calls in parallel."""
         for call in message.tool_calls:
             if call["name"] not in visible:
                 raise ModelError("Model requested an unavailable tool")
+            if visible[call["name"]].return_direct and len(message.tool_calls) != 1:
+                raise ModelError("A direct-return tool must be called alone")
             call_id = call.get("id")
-            if not call_id or not call_id.strip() or len(call_id) > 256 or call_id in run.call_ids:
+            if not call_id or not call_id.strip() or len(call_id) > 256 or call_id in run.approved:
                 raise ModelError("Missing, invalid or duplicate tool call ID")
-            run.call_ids.add(call_id)
-            key = json.dumps([call["name"], call["args"]], sort_keys=True, allow_nan=False)
+            key = _signature(call)
+            run.approved[call_id] = key
             run.calls[key] += 1
             if run.calls[key] > self.limits.max_identical_calls:
                 run.reason = "repeat"
@@ -107,7 +123,7 @@ class RunPolicy(AgentMiddleware[AgentState, Run]):
                 if not message.text.strip():
                     raise ModelError("Empty assistant message")
                 return response
-            self._check_batch(run, message, {t.name for t in tools})
+            self._check_batch(run, message, {t.name: t for t in tools})
             if run.reason == "completed":
                 return response
             # Discard the rejected proposal without adding dangling calls to history.
@@ -122,27 +138,39 @@ class RunPolicy(AgentMiddleware[AgentState, Run]):
         if not isinstance(run, Run):
             raise RuntimeError("Missing run context")
         name, call_id = request.tool_call["name"], request.tool_call.get("id")
-        if not call_id or call_id not in run.call_ids or not request.tool:
+        if not call_id or not request.tool or run.approved.get(call_id) != _signature(request.tool_call):
             raise ModelError("Unapproved tool call")
+        run.approved[call_id] = None
         run.tool_calls += 1
         emit = request.runtime.stream_writer
         emit(ToolStarted(tool_call_id=call_id, tool_name=name))
+        success = False
         try:
             async with asyncio.timeout(self.limits.tool_timeout):
                 result = await handler(request)
+            observation = _observation(result, call_id)
+            if observation.status == "error":
+                # LangGraph's validation error includes raw arguments. Never echo them.
+                logger.warning("run=%s tool=%s rejected", run.turn.run_id, name)
+                return ToolMessage(
+                    content="Tool rejected the call. Check the inputs.", name=name, tool_call_id=call_id, status="error"
+                )
+            if isinstance(observation.artifact, Card):
+                card = observation.artifact
+                observation.artifact = None
+            else:
+                card = None
+            limit = self.limits.max_tool_chars
+            if len(observation.text) > limit:
+                marker = "\n[truncated]"
+                observation.content = observation.text[: limit - len(marker)] + marker
+            success = True
         except (TimeoutError, ToolException) as exc:
             logger.warning("run=%s tool=%s error=%s", run.turn.run_id, name, type(exc).__name__)
             detail = "timed out" if isinstance(exc, TimeoutError) else "failed"
-            result = ToolMessage(content=f"Tool {detail}.", name=name, tool_call_id=call_id, status="error")
-
-        success = not isinstance(result, ToolMessage) or result.status == "success"
-        emit(ToolFinished(tool_call_id=call_id, tool_name=name, success=success))
-        if isinstance(result, ToolMessage):
-            if success and isinstance(result.artifact, Card):
-                emit(result.artifact)
-                result = result.model_copy(update={"artifact": None})
-            limit = self.limits.max_tool_chars
-            if isinstance(result.content, str) and len(result.content) > limit:
-                marker = "\n[truncated]"
-                result = result.model_copy(update={"content": result.content[: limit - len(marker)] + marker})
+            return ToolMessage(content=f"Tool {detail}.", name=name, tool_call_id=call_id, status="error")
+        finally:
+            emit(ToolFinished(tool_call_id=call_id, tool_name=name, success=success))
+        if card:
+            emit(card)
         return result
