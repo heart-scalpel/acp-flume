@@ -1,6 +1,6 @@
 # acp-flume
 
-Flume 用 LangChain 的 `create_agent` 编译 LangGraph 图，负责一轮对话里的模型调用、工具边界和最终回答。仓库自带 [Sluice](vendor/README.md)，提供 HTTP、SSE、取消、持久化和回放。也可以[只安装 Python 库](#作为-python-库使用)。
+Flume 用 LangChain 的 `create_agent` 编译 LangGraph 图，负责一轮对话里的模型调用、工具边界和最终回答。仓库自带 [Sluice wheel](vendor/)，提供 HTTP、SSE、取消、持久化和回放。也可以[只安装 Python 库](#作为-python-库使用)。
 
 ## 独立启动
 
@@ -39,7 +39,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | 改 API、PostgreSQL 和 Redis 端口，填写密钥 | [.env.example](.env.example)，默认端口依次为 2027、15432、16379 |
 | 看启动时怎样创建模型、复用图、释放连接 | [server/app.py](server/app.py) 和 [server/config.py](server/config.py) |
 | 看一次调用与网关事件如何对应 | [harness.py](src/acp_flume/harness.py) 和 [sluice.py](src/acp_flume/sluice.py) |
-| 看数据库、迁移和流式网关 | [compose.yaml](compose.yaml) 和 [vendor/sluice](vendor/sluice/src/sluice) |
+| 看数据库、迁移和流式网关 | [compose.yaml](compose.yaml) 和 [Sluice 上游源码](https://github.com/heart-scalpel/sluice/tree/2c8d21aaa8ad76fa0a5dbd5d0b786752030642bc/packages/sluice/src/sluice) |
 
 `make config` 只生成缺少的文件。首次生成 `.env` 时会随机创建数据库密码。两个本地文件都被 Git 忽略。已有数据卷使用初始化时的密码，请保留对应的 `.env`。环境变量优先于文件，YAML 里的 `$NAME` 引用整个变量值。修改后用 `make doctor` 做离线检查，再重启 API。
 
@@ -151,7 +151,9 @@ async def answer(agent: Harness) -> str:
 
 ## 接 Sluice
 
-宿主环境安装 `sluice-gateway` 后再导入适配器。以下函数把上面装配好的 agent 接到已有网关配置的 `default` 路由。
+服务端通过 `uv.lock` 安装 [vendor/](vendor/) 下的 `sluice-gateway` wheel，构建自 [Sluice 2c8d21a](https://github.com/heart-scalpel/sluice/commit/2c8d21aaa8ad76fa0a5dbd5d0b786752030642bc)，包含 Alembic 迁移、Redis Lua 脚本和 MIT 许可证。
+
+其他宿主环境安装 `sluice-gateway` 后再导入适配器。以下函数把上面装配好的 agent 接到已有网关配置的 `default` 路由。
 
 ```python
 from sluice import create_app
@@ -174,4 +176,4 @@ def gateway(agent: Harness):
 | `make verify-sluice` | 服务和适配器类型检查、默认配置、临时 PostgreSQL 与 Redis、SSE 回放、取消、连接释放 |
 | `make verify-live` | 额外接通本地模型和有数据的洞察工作区，逐条核对引用，见[示例说明](examples/README.md) |
 
-网关检查需要 Docker，使用仓库内的 [Sluice 源码](vendor/README.md)。临时服务绑定回环地址并在退出时清理，不使用业务数据库。
+网关检查需要 Docker，使用与本机启动相同的 Sluice wheel。临时服务绑定回环地址并在退出时清理，不使用业务数据库。

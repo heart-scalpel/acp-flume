@@ -54,14 +54,14 @@ dev = [
     { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-asyncio", specifier = ">=1.2" },
     { name = "ruff", specifier = ">=0.12" },
-    { name = "sluice-gateway", editable = "vendor/sluice" },
+    { name = "sluice-gateway", path = "vendor/sluice_gateway-0.1.0-py3-none-any.whl" },
     { name = "uvicorn", extras = ["standard"] },
 ]
 server = [
     { name = "fastapi", specifier = ">=0.121.0" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "langchain-openai", specifier = ">=1.2,<2" },
-    { name = "sluice-gateway", editable = "vendor/sluice" },
+    { name = "sluice-gateway", path = "vendor/sluice_gateway-0.1.0-py3-none-any.whl" },
     { name = "uvicorn", extras = ["standard"] },
 ]
 
@@ -1828,7 +1828,7 @@ wheels = [
 [[package]]
 name = "sluice-gateway"
 version = "0.1.0"
-source = { editable = "vendor/sluice" }
+source = { path = "vendor/sluice_gateway-0.1.0-py3-none-any.whl" }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
@@ -1842,6 +1842,9 @@ dependencies = [
     { name = "redis" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
+]
+wheels = [
+    { filename = "sluice_gateway-0.1.0-py3-none-any.whl", hash = "sha256:346ebb52035ac8475a995f8e913e5706e24c474dd2ae5068a02dc429d02b56ea" },
 ]
 
 [package.metadata]
@@ -1858,13 +1861,6 @@ requires-dist = [
     { name = "redis", specifier = ">=5.0.1" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2,<3" },
     { name = "uvicorn", extras = ["standard"] },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
 ]
 
 [[package]]

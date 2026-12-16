@@ -32,7 +32,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-sluice-gateway = { path = "vendor/sluice", editable = true }
+sluice-gateway = { path = "vendor/sluice_gateway-0.1.0-py3-none-any.whl" }
 
 [tool.mypy]
 python_version = "3.12"
@@ -40,7 +40,6 @@ strict = true
 warn_unreachable = true
 
 [tool.ruff]
-extend-exclude = ["vendor"]
 include = ["*.py", "*.pyi", "pyproject.toml"]
 line-length = 120
 target-version = "py312"
