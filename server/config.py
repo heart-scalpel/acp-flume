@@ -9,7 +9,7 @@ from sluice.core.config import Settings
 
 from acp_flume import Limits
 from acp_flume.acp import ACPAgent, AgentName
-from examples.insights import Workspace
+from examples.workspace import Workspace
 
 
 class _Config(BaseModel):

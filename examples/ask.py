@@ -12,7 +12,8 @@ from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from acp_flume import ModelError, Result
-from examples.insights import Selection, Workspace, researcher
+from examples.insights import Selection, researcher
+from examples.workspace import Workspace
 
 
 class Local(BaseModel):

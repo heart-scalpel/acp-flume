@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from sluice.core.config import Settings
 
 from examples.ask import Local
-from examples.insights import Workspace
+from examples.workspace import Workspace
 from integration.conftest import gateway_client
 from server.app import create_app
 
