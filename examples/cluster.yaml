@@ -1,0 +1,31 @@
+# 本机聚类示例。可直接用 SLUICE_APP_CONFIG_PATH=examples/cluster.yaml 启动。
+config_version: 1
+extensions:
+  model:
+    name: local
+    base_url: http://127.0.0.1:8000/v1
+    api_key: local
+  limits:
+    tool_timeout: 90
+    max_tool_calls: 1
+  acp_agents:
+    cluster:
+      command: ./examples/cluster-agent
+      args: ["--project", $INSIGHTS_PROJECT, "--port", $INSIGHTS_PORT, "--threshold", "0.64"]
+      env:
+        INSIGHTS_TOKEN: $INSIGHTS_TOKEN
+      description: 对授权项目的全部有效痛点做语义聚类，返回统计和本地报告位置。
+      timeout_seconds: 75
+
+default_agent: default
+agents:
+  - name: default
+    max_concurrency: 1
+    timeout_seconds: 240
+  - name: acp
+    max_concurrency: 1
+    timeout_seconds: 240
+database:
+  postgres_url: $FLUME_DATABASE_URL
+deployment:
+  mode: single_instance

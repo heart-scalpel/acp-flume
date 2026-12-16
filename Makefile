@@ -16,6 +16,7 @@ help:
 	@echo 'make verify        类型、格式、构建与单元测试'
 	@echo 'make verify-sluice 网关集成测试，使用临时 PostgreSQL 和 Redis'
 	@echo 'make verify-live   用本机模型和已授权的洞察项目核对证据'
+	@echo 'make verify-cluster 通过 ACP 对本机项目的全部有效反馈聚类并核对报告'
 
 config: config.yaml .env
 
@@ -77,3 +78,7 @@ verify-sluice:
 .PHONY: verify-live
 verify-live:
 	uv run --locked integration/run-sluice integration/live_insights.py
+
+.PHONY: verify-cluster
+verify-cluster:
+	uv run --locked integration/run-sluice integration/live_cluster.py -s
