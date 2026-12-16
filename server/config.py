@@ -8,6 +8,7 @@ from sluice import AppConfig
 from sluice.core.config import Settings
 
 from acp_flume import Limits
+from acp_flume.acp import ACPAgent, AgentName
 from examples.insights import Workspace
 
 
@@ -42,6 +43,7 @@ class Options(_Config):
     system_prompt: str = ""
     stream_tokens: bool = True
     limits: Limits = Field(default_factory=Limits)
+    acp_agents: dict[AgentName, ACPAgent] = Field(default_factory=dict)
     insights: Workspace | None = None
 
     @classmethod
@@ -52,7 +54,15 @@ class Options(_Config):
                 raise ValueError("The echo model is for local development only")
             if options.insights:
                 raise ValueError("The insights agent needs a chat model with tool calling")
+            if options.acp_agents:
+                raise ValueError("ACP agents need a chat model with tool calling")
         expected = {"default", "insights"} if options.insights else {"default"}
+        if app.get_agent("acp"):
+            if not options.acp_agents:
+                raise ValueError("The acp route requires extensions.acp_agents")
+            if options.limits.max_model_calls < 2 or not options.limits.max_tool_calls:
+                raise ValueError("The acp route needs a tool call and a reserved final model call")
+            expected.add("acp")
         if {agent.name for agent in app.agents} != expected:
-            raise ValueError("Configure the default agent and enable agents[].name=insights with extensions.insights")
+            raise ValueError(f"Expected agents named {', '.join(sorted(expected))}")
         return options

@@ -21,6 +21,19 @@ extensions:
     max_tool_calls: 12
     tool_timeout: 30
 
+  # 可选的 ACP 子进程。先切换到支持工具调用的模型，命令相对于服务启动目录。
+  # 只注册可信程序。这里只把指定的密钥传给 cluster，参数均为字符串。
+  # 开启后 default 可调用 invoke_acp_agent。若要求必须调用，再启用下方 acp 路由。
+  # 完整聚类配置见 examples/cluster.yaml，耗时任务需同时调大上方 tool_timeout。
+  # acp_agents:
+  #   cluster:
+  #     command: ./examples/cluster-agent
+  #     args: ["--project", "1", "--threshold", "0.64"]
+  #     description: 对授权项目的全部有效痛点做语义聚类，返回统计和本地报告位置。
+  #     env:
+  #       INSIGHTS_TOKEN: $INSIGHTS_TOKEN
+  #     timeout_seconds: 25
+
   # 可选的只读洞察示例。需要支持工具调用的模型和本地工作区。
   # 在 .env 设置 INSIGHTS_TOKEN，再同时启用下方的 insights 路由。
   # insights:
@@ -34,6 +47,9 @@ agents:
   - name: default
     max_concurrency: 8
     timeout_seconds: 180
+  # - name: acp
+  #   max_concurrency: 1
+  #   timeout_seconds: 180
   # - name: insights
   #   max_concurrency: 2
   #   timeout_seconds: 300

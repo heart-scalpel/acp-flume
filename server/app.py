@@ -14,10 +14,12 @@ from sluice import create_app as create_gateway
 from sluice.core.config import Settings
 
 from acp_flume import Harness
+from acp_flume.acp import build_invoke_acp_agent_tool
 from acp_flume.sluice import agent_factory
 from examples.insights import researcher
 
 from .config import Options
+from .delegation import delegator
 
 
 class Echo(BaseChatModel):
@@ -60,11 +62,14 @@ async def runtime(snapshot: ConfigSnapshot) -> AsyncIterator[RuntimeBundle]:
 
         agent = Harness(
             model,
+            tools=[build_invoke_acp_agent_tool(options.acp_agents)] if options.acp_agents else [],
             system_prompt=options.system_prompt,
             limits=options.limits,
             stream_tokens=options.stream_tokens,
         )
         factories = {"default": agent_factory(agent)}
+        if snapshot.app.get_agent("acp"):
+            factories["acp"] = agent_factory(delegator(model, options))
         if insights := options.insights:
             client = await stack.enter_async_context(insights.client())
             factories["insights"] = agent_factory(researcher(model, client, insights.project_id))
