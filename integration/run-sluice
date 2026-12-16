@@ -1,0 +1,28 @@
+#!/bin/sh
+# Two disposable services. Never accept existing database or cache URLs for this test.
+set -eu
+postgres=
+redis=
+cleanup() {
+    if [ -n "$redis" ]; then docker stop -t 1 "$redis" >/dev/null; fi
+    if [ -n "$postgres" ]; then docker stop -t 1 "$postgres" >/dev/null; fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+export POSTGRES_PASSWORD="$(openssl rand -hex 16)"
+postgres=$(docker run -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)
+redis=$(docker run -d --rm --tmpfs /data -p 127.0.0.1::6379 redis:7-alpine)
+for i in $(seq 1 60); do
+    if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null &&
+       docker exec "$redis" redis-cli ping | grep -q PONG; then
+        break
+    fi
+    if [ "$i" = 60 ]; then echo 'Test services did not start' >&2; exit 1; fi
+    sleep 0.5
+done
+pg_port=$(docker port "$postgres" 5432/tcp)
+redis_port=$(docker port "$redis" 6379/tcp)
+export FLUME_TEST_DATABASE="postgresql+asyncpg://postgres:$POSTGRES_PASSWORD@$pg_port/postgres"
+export FLUME_TEST_REDIS="redis://$redis_port/0"
+export SLUICE_NACOS_ENABLED=false
+python -m pytest integration
