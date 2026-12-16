@@ -1,4 +1,58 @@
-.PHONY: verify typecheck lint build test
+.PHONY: help config install doctor dev demo start migrate stop verify typecheck lint build test
+
+RUN = uv run --locked --env-file .env
+API = $(RUN) uvicorn server.app:create_app --factory --host 127.0.0.1 --timeout-graceful-shutdown 15
+COMPOSE = docker compose -f compose.yaml
+
+help:
+	@echo 'make config        生成缺少的 config.yaml 和 .env，保留已有内容'
+	@echo 'make install       安装锁定的开发环境和本地 Sluice'
+	@echo 'make doctor        校验配置，不连接外部服务'
+	@echo 'make dev           启动本机 PostgreSQL、Redis，迁移并运行热重载 API'
+	@echo 'make demo          向本机 default 路由发送一个问题，查看 SSE 原文'
+	@echo 'make stop          停止本机数据库和缓存，保留数据卷'
+	@echo 'make migrate       显式迁移配置指定的 PostgreSQL'
+	@echo 'make start         连接已有服务启动 API，跳过迁移'
+	@echo 'make verify        类型、格式、构建与单元测试'
+	@echo 'make verify-sluice 网关集成测试，使用临时 PostgreSQL 和 Redis'
+	@echo 'make verify-live   用本机模型和已授权的洞察项目核对证据'
+
+config: config.yaml .env
+
+config.yaml:
+	cp config.example.yaml "$@"
+
+.env:
+	@set -e; umask 077; password=$$(openssl rand -hex 24); \
+		sed "s/^FLUME_POSTGRES_PASSWORD=$$/FLUME_POSTGRES_PASSWORD=$$password/" .env.example > "$@"
+	@echo '已创建 .env'
+
+install:
+	uv sync --locked
+
+doctor: config
+	$(RUN) python -m server.check
+
+dev: config
+	$(RUN) python -m server.check --local
+	$(COMPOSE) up -d --wait --wait-timeout 60
+	$(RUN) sluice-migrate upgrade
+	$(API) --reload --reload-dir server --reload-dir src --reload-dir examples
+
+demo: config
+	@echo '{"platform_input":{"query":"用一句话介绍自己。"},"business_input":{}}' | \
+		$(RUN) sh -c 'curl -fsSN --noproxy "*" -H "Content-Type: application/json" \
+		-H "traceparent: 00-$$(openssl rand -hex 16)-$$(openssl rand -hex 8)-01" \
+		--data-binary @- "http://127.0.0.1:$$UVICORN_PORT/api/runs/stream/default"'
+
+stop:
+	$(COMPOSE) down
+
+migrate: config
+	$(RUN) sluice-migrate upgrade
+
+start: doctor
+	$(API)
 
 verify: typecheck lint build test
 
@@ -17,7 +71,7 @@ test:
 
 .PHONY: verify-sluice
 verify-sluice:
-	uv run --locked python -m mypy --follow-untyped-imports src/acp_flume/sluice.py integration
+	uv run --locked python -m mypy --follow-untyped-imports src/acp_flume/sluice.py server integration
 	uv run --locked integration/run-sluice
 
 .PHONY: verify-live

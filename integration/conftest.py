@@ -2,10 +2,11 @@
 
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 from sluice import create_app
@@ -36,10 +37,14 @@ logging: {level: WARNING}
     )
 
 
-@asynccontextmanager
-async def gateway(settings: Settings, agent: Harness) -> AsyncIterator[AsyncClient]:
+def gateway(settings: Settings, agent: Harness) -> AbstractAsyncContextManager[AsyncClient]:
     factory = agent_factory(agent)
     app = create_app(settings, agent_factories={"default": factory, "timed": factory})
+    return gateway_client(app)
+
+
+@asynccontextmanager
+async def gateway_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver", headers=HEADERS) as client,

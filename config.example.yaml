@@ -1,0 +1,46 @@
+# make config 生成 config.yaml。这里写行为和路由，密钥放在 .env。
+# $NAME 引用整个环境变量。修改配置后重启服务。
+config_version: 1
+
+# Flume 负责模型和单轮工具调用。echo 仅回显问题，方便离线检查整条链路。
+extensions:
+  model: echo
+  # 使用 OpenAI 兼容的 Chat Completions 时，用下面这段替换上面一行。
+  # model:
+  #   name: local
+  #   base_url: http://127.0.0.1:8000/v1
+  #   api_key: $FLUME_MODEL_API_KEY
+  #   temperature: 0
+  #   timeout_seconds: 120
+
+  system_prompt: |-
+    用提问者的语言简洁回答。缺少必要信息时先说明需要补充什么。
+  stream_tokens: true
+  limits:
+    max_model_calls: 8
+    max_tool_calls: 12
+    tool_timeout: 30
+
+  # 可选的只读洞察示例。需要支持工具调用的模型和本地工作区。
+  # 在 .env 设置 INSIGHTS_TOKEN，再同时启用下方的 insights 路由。
+  # insights:
+  #   project_id: 1
+  #   port: 8789
+  #   token: $INSIGHTS_TOKEN
+
+# Sluice 负责准入、整轮超时、持久化和 SSE 回放。
+default_agent: default
+agents:
+  - name: default
+    max_concurrency: 8
+    timeout_seconds: 180
+  # - name: insights
+  #   max_concurrency: 2
+  #   timeout_seconds: 300
+
+database:
+  postgres_url: $FLUME_DATABASE_URL
+deployment:
+  mode: single_instance
+logging:
+  level: INFO

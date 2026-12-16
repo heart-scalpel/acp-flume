@@ -9,19 +9,17 @@ from contextlib import asynccontextmanager
 import httpx
 from langchain_openai import ChatOpenAI
 from openai import OpenAIError
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from acp_flume import ModelError, Result
-from examples.insights import Selection, researcher
+from examples.insights import Selection, Workspace, researcher
 
 
 class Local(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
-    project: PositiveInt
+    workspace: Workspace
     model: str = Field(min_length=1)
     model_port: int = Field(ge=1, le=65535)
-    workspace_port: int = Field(ge=1, le=65535)
-    token: SecretStr = Field(min_length=1)
 
 
 @asynccontextmanager
@@ -34,21 +32,14 @@ async def local_services(local: Local) -> AsyncIterator[tuple[ChatOpenAI, httpx.
         max_retries=0,
         timeout=120,
     )
-    async with (
-        model.root_async_client,
-        httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{local.workspace_port}",
-            headers={"Authorization": f"Bearer {local.token.get_secret_value()}"},
-            trust_env=False,
-            timeout=15,
-        ) as client,
-    ):
-        yield model, client
+    with model.root_client:
+        async with model.root_async_client, local.workspace.client() as client:
+            yield model, client
 
 
 async def ask(local: Local, selection: Selection, query: str) -> Result:
     async with local_services(local) as (model, client):
-        agent = researcher(model, client, local.project, selection=selection)
+        agent = researcher(model, client, local.workspace.project_id, selection=selection)
         return await agent.ainvoke(query)
 
 
@@ -68,11 +59,9 @@ def main() -> None:
         parser.error("Set INSIGHTS_TOKEN to the local workspace token")
     try:
         local = Local(
-            project=args.project,
+            workspace=Workspace(project_id=args.project, port=args.workspace_port, token=SecretStr(token)),
             model=args.model,
             model_port=args.model_port,
-            workspace_port=args.workspace_port,
-            token=SecretStr(token),
         )
         selection = Selection(q=args.q, issue=args.issue, page=args.page, recent=args.recent)
         result = asyncio.run(ask(local, selection, args.query))
