@@ -59,7 +59,7 @@ def _observation(result: ToolMessage | Command[str], call_id: str) -> ToolMessag
     raise TypeError("Expected a ToolMessage or a Command containing its ToolMessage")
 
 
-class RunPolicy(AgentMiddleware[AgentState, Run]):
+class RunPolicy[State: AgentState](AgentMiddleware[State, Run]):
     def __init__(self, limits: Limits) -> None:
         self.limits = limits
 
@@ -129,8 +129,8 @@ class RunPolicy(AgentMiddleware[AgentState, Run]):
                     content="Stop calling tools. Answer now from available evidence and state any gaps."
                 )
                 request = request.override(messages=[*request.messages, hint])
-            response = await handler(request.override(tools=[*tools]))
             run.model_calls += 1
+            response = await handler(request.override(tools=[*tools]))
             if len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
                 raise ModelError("Expected one assistant message")
             message = response.result[0]

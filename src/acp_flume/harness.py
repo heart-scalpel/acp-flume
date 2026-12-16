@@ -18,16 +18,17 @@ from .types import Card, Event, Limits, ModelError, Result, TextDelta, ToolFinis
 
 
 class Harness:
-    def __init__(
+    def __init__[State: AgentState](
         self,
         model: BaseChatModel,
         *,
         tools: Sequence[BaseTool] = (),
         system_prompt: str = "",
         limits: Limits | None = None,
-        middleware: Sequence[AgentMiddleware[AgentState, Run]] = (),
+        middleware: Sequence[AgentMiddleware[State, Run]] = (),
         checkpointer: BaseCheckpointSaver[str] | BaseCheckpointSaver[int] | BaseCheckpointSaver[float] | None = None,
         namespace: str = "default",
+        stream_tokens: bool = True,
     ) -> None:
         limits = limits or Limits()
         registered = [*tools, *(t for m in middleware for t in getattr(m, "tools", ()))]
@@ -35,6 +36,7 @@ class Harness:
         if len(names) != len(set(names)):
             raise ValueError("Tool names must be unique")
         self._namespace = namespace
+        self._stream_tokens = stream_tokens
         self._persistent = checkpointer is not None
         self._direct = {t.name for t in registered if t.return_direct}
         self._recursion_limit = (len(middleware) * 2 + 2) * (limits.max_model_calls + 1) + 2
@@ -42,7 +44,7 @@ class Harness:
             model,
             tools=tools,
             system_prompt=system_prompt or None,
-            middleware=[RunPolicy(limits), *middleware],
+            middleware=[*middleware, RunPolicy[State](limits)],
             checkpointer=checkpointer,
             context_schema=Run,
         )
@@ -68,7 +70,7 @@ class Harness:
             {"messages": [HumanMessage(content=turn.query)]},
             config=self._config(turn),
             context=run,
-            stream_mode=["messages", "custom", "values"],
+            stream_mode=["messages", "custom", "values"] if self._stream_tokens else ["custom", "values"],
             version="v2",
         )
         async with AsyncExitStack() as stack:
