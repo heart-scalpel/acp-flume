@@ -5,8 +5,10 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, ModelReques
 from langchain.tools import tool
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
 from acp_flume import Harness, Limits, ModelError, Result, Run, Turn
+from acp_flume.tools import ask_clarification
 from tests.models import Script, call, propose
 
 
@@ -72,3 +74,21 @@ async def test_nested_tool_tokens_do_not_leak() -> None:
     events = [e async for e in Harness(model, tools=[summarize]).astream(Turn(query="query"))]
     assert "private" not in repr(events)
     assert "Public answer" in repr(events)
+
+
+async def test_optional_clarification_closes_the_turn_and_continues_in_history() -> None:
+    model = Script(
+        responses=[
+            propose(call("ask_clarification", "q", question="哪个地区？", options=["加拿大", "墨西哥"])),
+            AIMessage(content="已选择加拿大"),
+        ]
+    )
+    agent = Harness(model, tools=[ask_clarification], checkpointer=InMemorySaver())
+    question = await agent.ainvoke(Turn(query="筛选评价", session_id="s"))
+    assert question.stop_reason == "direct"
+    assert question.usage.model_calls == 1
+    assert question.cards[0].tool_result == {"question": "哪个地区？", "options": ["加拿大", "墨西哥"]}
+    answer = await agent.ainvoke(Turn(query="第一项", session_id="s"))
+    assert answer.cards == ()
+    assert answer.content == "已选择加拿大"
+    assert model.prompts[-1][-2].text == "哪个地区？\n- 加拿大\n- 墨西哥"
