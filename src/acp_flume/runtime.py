@@ -11,7 +11,8 @@ from langchain.agents.middleware import AgentMiddleware, AgentState, ModelReques
 from langchain_core.messages import AIMessage, HumanMessage, ToolCall, ToolMessage
 from langchain_core.messages.ai import UsageMetadata, add_usage
 from langchain_core.tools import BaseTool, ToolException
-from langgraph.types import Command
+from langgraph.runtime import Runtime
+from langgraph.types import Command, Overwrite
 
 from .types import Card, Limits, ModelError, StopReason, ToolFinished, ToolStarted, Turn, Usage
 
@@ -61,6 +62,31 @@ def _observation(result: ToolMessage | Command[str], call_id: str) -> ToolMessag
 class RunPolicy(AgentMiddleware[AgentState, Run]):
     def __init__(self, limits: Limits) -> None:
         self.limits = limits
+
+    async def abefore_agent(self, state: AgentState, runtime: Runtime[Run]) -> dict[str, object] | None:
+        """Close any previous dispatch interrupted between the model and tool checkpoints."""
+        messages = state["messages"]
+        index = len(messages) - 2  # The last message is this turn's query.
+        answered = set()
+        while index >= 0 and isinstance(reply := messages[index], ToolMessage):
+            answered.add(reply.tool_call_id)
+            index -= 1
+        if index < 0 or not isinstance(proposal := messages[index], AIMessage):
+            return None
+        missing = [
+            ToolMessage(
+                content="Interrupted. Outcome unknown. Verify before repeating this operation.",
+                name=call["name"],
+                tool_call_id=call_id,
+                status="error",
+            )
+            for call in proposal.tool_calls
+            if (call_id := call.get("id")) and call_id not in answered
+        ]
+        if not missing:
+            return None
+        logger.warning("run=%s interrupted_calls=%d", runtime.context.turn.run_id, len(missing))
+        return {"messages": Overwrite([*messages[:-1], *missing, messages[-1]])}
 
     def _check_batch(self, run: Run, message: AIMessage, visible: dict[str, BaseTool]) -> None:
         """Admit the entire batch before LangGraph fans out calls in parallel."""

@@ -105,7 +105,14 @@ async def test_checkpoints_are_scoped_and_opt_in() -> None:
     other = Harness(model, checkpointer=saver, namespace="other")
     await other.ainvoke(Turn(query="q4", session_id="s", user_id="a", zone_id="x"))
     await Harness(model).ainvoke(Turn(query="q5", session_id="s", user_id="a", zone_id="x"))
-    assert [[m.text for m in p] for p in model.prompts] == [["q0"], ["q1"], ["q2"], ["q0", "a0", "q3"], ["q4"], ["q5"]]
+    assert [[m.text for m in p] for p in model.prompts] == [
+        ["q0"],
+        ["q1"],
+        ["q0", "a0", "q2"],
+        ["q0", "a0", "q2", "a2", "q3"],
+        ["q4"],
+        ["q5"],
+    ]
 
 
 async def test_concurrent_turns_do_not_share_state() -> None:
@@ -158,3 +165,28 @@ async def test_history_contains_no_synthetic_hint() -> None:
     for query in ["one", "two"]:
         await agent.ainvoke(Turn(query=query, session_id="s"))
     assert [m.text for m in model.prompts[1] if isinstance(m, HumanMessage)][:-1] == ["one", "two"]
+
+
+async def test_next_turn_closes_interrupted_checkpoint_without_replaying_tools() -> None:
+    executed: list[str] = []
+
+    @tool
+    async def write() -> str:
+        """Something with side effects."""
+        executed.append("write")
+        raise ConnectionError("reply lost")
+
+    model = Script(responses=[propose(call("write", "a")), AIMessage(content="verify first"), AIMessage(content="ok")])
+    agent = Harness(model, tools=[write], checkpointer=InMemorySaver())
+    with pytest.raises(ConnectionError):
+        await agent.ainvoke(Turn(query="try", session_id="s"))
+    for query in ["status?", "again?"]:
+        result = await agent.ainvoke(Turn(query=query, session_id="s"))
+        assert result.usage.tool_calls == 0
+        history = model.prompts[-1]
+        assert isinstance(history[2], ToolMessage)
+        assert history[2].status == "error"
+        assert history[2].tool_call_id == "a"
+        assert "unknown" in history[2].text
+        assert sum(isinstance(m, ToolMessage) for m in history) == 1
+    assert executed == ["write"]

@@ -30,12 +30,13 @@ class Harness:
         namespace: str = "default",
     ) -> None:
         limits = limits or Limits()
-        names = [t.name for t in tools]
+        registered = [*tools, *(t for m in middleware for t in getattr(m, "tools", ()))]
+        names = [t.name for t in registered]
         if len(names) != len(set(names)):
             raise ValueError("Tool names must be unique")
         self._namespace = namespace
         self._persistent = checkpointer is not None
-        self._direct = {t.name for t in tools if t.return_direct}
+        self._direct = {t.name for t in registered if t.return_direct}
         self._recursion_limit = (len(middleware) * 2 + 2) * (limits.max_model_calls + 1) + 2
         self._graph = create_agent(
             model,
@@ -51,7 +52,7 @@ class Harness:
         if self._persistent:
             if turn.session_id is None:
                 raise ValueError("A session_id is required with a checkpointer")
-            key = json.dumps([self._namespace, turn.zone_id, turn.user_id, turn.session_id])
+            key = json.dumps([self._namespace, turn.user_id, turn.session_id])
             config["configurable"] = {"thread_id": hashlib.sha256(key.encode()).hexdigest()}
         return config
 
