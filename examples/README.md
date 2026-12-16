@@ -30,11 +30,33 @@ uv run --locked python -m examples.ask --project "$INSIGHTS_PROJECT" \
 - 若本地模型上下文不足，缩小筛选范围或请求更少的样本。空结果不再调用模型。缺少引用或引用本次样本以外的编号会触发 `ModelError`，正文不会提前输出。
 - 编号校验只能确认引用落在本次样本中。请对照原句核实模型归纳，尤其注意聚合组“单条反馈”和待处理、失败记录。分组列表最多展示前 10 组。
 
+## 通过独立服务调用
+
+在 acp-flume 根目录先运行 `make config`。按 [模型配置](../README.md#使用真实模型) 将默认回显换成支持指定工具调用的模型。打开 `config.yaml`，取消 `extensions.insights` 和 `agents` 中 `name: insights` 两处示例的注释。把 `project_id` 改成已授权的项目编号，默认工作区地址是 `127.0.0.1:8789`。
+
+在 `.env` 中填写 `INSIGHTS_TOKEN`，或在启动 API 的终端中使用上文的 `export` 命令。项目编号由服务器配置决定，客户端只能提问。该路由会把选中的反馈样本发给所配置的模型，使用外部模型前请确认数据授权。
+
+```sh
+make doctor
+make dev
+```
+
+在另一终端请求洞察路由，普通聊天仍走 `default`。
+
+```sh
+curl -fsSN http://127.0.0.1:2027/api/runs/stream/insights \
+  -H 'Content-Type: application/json' \
+  -H "traceparent: 00-$(openssl rand -hex 16)-$(openssl rand -hex 8)-01" \
+  -d '{"platform_input":{"query":"排名第一的重复痛点是什么？结合当前页两条反馈，列出记录编号。"},"business_input":{}}'
+```
+
+`show_card` 给出原句和来源，`message.completed` 给出校验过引用编号的回答。这个示例使用独立的提示词和预算，每轮最多两次模型调用、一次工具调用。
+
 ## 嵌入服务
 
 宿主维护一个带工作区认证的 `httpx.AsyncClient`，设置 `base_url` 和超时。在启动时调用 `researcher(model, client, project_id, selection=Selection(...))` 得到 `Harness`。用 `await agent.ainvoke(question)` 直接调用，或将 `agent_factory(agent)` 注册到 Sluice。每份配置绑定一个授权范围，宿主负责鉴权。不要用请求里的任意项目 ID 代替已授权项目。
 
-[ask.py](ask.py) 给出本地客户端生命周期。[live_insights.py](../integration/live_insights.py) 把同一套装配接到 Sluice。保持本机两个服务运行，使用上面的环境变量执行以下命令。
+[ask.py](ask.py) 给出本地客户端生命周期。[live_insights.py](../integration/live_insights.py) 用临时配置启动同一个服务入口。保持模型和工作区运行，在当前终端导出 `INSIGHTS_TOKEN` 与 `INSIGHTS_PROJECT`，再执行以下命令。
 
 ```sh
 make verify-live

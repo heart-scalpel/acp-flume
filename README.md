@@ -1,10 +1,72 @@
 # acp-flume
 
-一个可以嵌进 Python 服务的薄 agent harness。Flume 负责一次对话里的模型调用、工具边界和最终回答。LangChain 的 `create_agent` 编译 LangGraph 图。宿主提供模型、提示词、工具和身份，需要 HTTP、SSE、取消与回放时接 [Sluice](https://github.com/heart-scalpel/sluice)。
+Flume 用 LangChain 的 `create_agent` 编译 LangGraph 图，负责一轮对话里的模型调用、工具边界和最终回答。仓库自带 [Sluice](vendor/README.md)，提供 HTTP、SSE、取消、持久化和回放。也可以[只安装 Python 库](#作为-python-库使用)。
 
-## 从一次调用开始
+## 独立启动
 
-Python 3.12+。在仓库根目录执行 `uv sync --locked`。下面的例子使用 LangChain 自带的离线模型，能独立跑通整个流。
+需要 Python 3.12+、uv、Make、OpenSSL 和带 Compose 的 Docker。首次启动会安装依赖并拉取 PostgreSQL 16 和 Redis 7 镜像。无需克隆其他仓库或填写模型密钥。
+
+```sh
+make dev
+```
+
+这个命令会补齐根目录缺少的 `config.yaml` 和 `.env`，启动两个本机容器，迁移专用数据库，再以前台热重载方式启动 API。等到 `Application startup complete`，在另一个终端运行以下命令。
+
+```sh
+curl -fsS http://127.0.0.1:2027/ready
+make demo
+```
+
+就绪时返回 `{"status":"ready"}`。默认的 `echo` 模型只回显输入，回答以 `[echo]` 开头。你会看到 `agent.started`、`message.delta`、`message.completed` 和 `agent.finished`。整个请求会经过真实的 Flume 图、Sluice、PostgreSQL 和 Redis。
+
+本机 [API 文档](http://127.0.0.1:2027/docs) 可查看接口。调用 `/stream` 和 `/wait` 要带 W3C `traceparent` 请求头。`make demo` 每次都会生成一个。直接调用示例如下。
+
+```sh
+curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
+  -H 'Content-Type: application/json' \
+  -H "traceparent: 00-$(openssl rand -hex 16)-$(openssl rand -hex 8)-01" \
+  -d '{"platform_input":{"query":"用一句话介绍自己。"},"business_input":{}}'
+```
+
+在第一个终端按 Ctrl+C 退出 API，再执行 `make stop` 停止容器。数据卷会保留。开发环境默认关闭平台鉴权，三个端口都只绑定 `127.0.0.1`。
+
+## 配置和代码入口
+
+| 想做什么 | 从哪里看 |
+| --- | --- |
+| 调模型、提示词和每轮预算 | [config.example.yaml](config.example.yaml) 的 `extensions` |
+| 改路由名、并发或整轮超时 | 同一文件的 `agents`，对外路径用 `route`，默认等于 `name` |
+| 改 API、PostgreSQL 和 Redis 端口，填写密钥 | [.env.example](.env.example)，默认端口依次为 2027、15432、16379 |
+| 看启动时怎样创建模型、复用图、释放连接 | [server/app.py](server/app.py) 和 [server/config.py](server/config.py) |
+| 看一次调用与网关事件如何对应 | [harness.py](src/acp_flume/harness.py) 和 [sluice.py](src/acp_flume/sluice.py) |
+| 看数据库、迁移和流式网关 | [compose.yaml](compose.yaml) 和 [vendor/sluice](vendor/sluice/src/sluice) |
+
+`make config` 只生成缺少的文件。首次生成 `.env` 时会随机创建数据库密码。两个本地文件都被 Git 忽略。已有数据卷使用初始化时的密码，请保留对应的 `.env`。环境变量优先于文件，YAML 里的 `$NAME` 引用整个变量值。修改后用 `make doctor` 做离线检查，再重启 API。
+
+### 使用真实模型
+
+把 `config.yaml` 里 `extensions` 下的 `model: echo` 替换为下面的 `model` 块，保留同级的提示词和预算。这里以本机 OpenAI 兼容的 Chat Completions 服务为例。
+
+```yaml
+  model:
+    name: local
+    base_url: http://127.0.0.1:8000/v1
+    api_key: $FLUME_MODEL_API_KEY
+    temperature: 0
+    timeout_seconds: 120
+```
+
+使用其他服务时替换模型名和地址，把密钥写在 `.env` 的 `FLUME_MODEL_API_KEY`。模型超时针对单次请求，路由的 `timeout_seconds` 覆盖整轮。开发模式下的 `/ready` 检查网关和存储，模型连通性用 `make demo` 验证。
+
+需要读取消费者反馈时，按 [本地洞察示例](examples/README.md#通过独立服务调用) 启用第二条路由。默认路由不会读取工作区。
+
+### 连接已有 PostgreSQL 和 Redis
+
+在 `.env` 指定 `FLUME_DATABASE_URL` 与 `SLUICE_STREAM_BRIDGE_REDIS_URL`。确认数据库后按需执行 `make migrate`，再用 `make start` 启动 API。这个入口不启动容器，也不执行迁移。`make dev` 只会自动迁移与本地 Compose 配置匹配的数据库。
+
+## 作为 Python 库使用
+
+在仓库根目录执行 `make install`。下面的例子使用 LangChain 自带的离线模型，运行时无需 Docker。
 
 ```python
 import asyncio
@@ -26,7 +88,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-在另一个 uv 项目里执行 `uv add /path/to/acp-flume` 即可安装。运行时只需要 LangChain、LangGraph 及 Pydantic。模型 SDK 和网关按宿主需要安装。要用业务数据实测，见 [consumer-insights 本地接入](examples/README.md)。
+在另一个 uv 项目里执行 `uv add /path/to/acp-flume` 即可安装。库的直接依赖只有 LangChain、LangGraph 及 Pydantic。模型 SDK 和网关由宿主按需安装。仓库自身通过 `server` 依赖组引入这些服务端组件。
 
 ## 装配一次，复用同一张图
 
@@ -109,7 +171,7 @@ def gateway(agent: Harness):
 | 命令 | 范围 |
 | --- | --- |
 | `make verify` | 严格类型、Ruff、构建、真实编译图和离线测试 |
-| `make verify-sluice` | 适配器和集成测试类型检查、Sluice ASGI、临时 PostgreSQL 与 Redis、SSE 回放和取消 |
+| `make verify-sluice` | 服务和适配器类型检查、默认配置、临时 PostgreSQL 与 Redis、SSE 回放、取消、连接释放 |
 | `make verify-live` | 额外接通本地模型和有数据的洞察工作区，逐条核对引用，见[示例说明](examples/README.md) |
 
 网关检查需要 Docker，使用仓库内的 [Sluice 源码](vendor/README.md)。临时服务绑定回环地址并在退出时清理，不使用业务数据库。
