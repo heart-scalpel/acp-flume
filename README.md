@@ -35,6 +35,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | 想做什么 | 从哪里看 |
 | --- | --- |
 | 调模型、提示词和每轮预算 | [config.example.yaml](config.example.yaml) 的 `extensions` |
+| 注册 ACP 工具、跑完整的反馈聚类 | [可运行配置](examples/cluster.yaml) 和 [验证步骤](examples/README.md#通过-acp-聚类) |
 | 改路由名、并发或整轮超时 | 同一文件的 `agents`，对外路径用 `route`，默认等于 `name` |
 | 改 API、PostgreSQL 和 Redis 端口，填写密钥 | [.env.example](.env.example)，默认端口依次为 2027、15432、16379 |
 | 看启动时怎样创建模型、复用图、释放连接 | [server/app.py](server/app.py) 和 [server/config.py](server/config.py) |
@@ -58,7 +59,22 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 
 使用其他服务时替换模型名和地址，把密钥写在 `.env` 的 `FLUME_MODEL_API_KEY`。模型超时针对单次请求，路由的 `timeout_seconds` 覆盖整轮。开发模式下的 `/ready` 检查网关和存储，模型连通性用 `make demo` 验证。
 
-需要读取消费者反馈时，按 [本地洞察示例](examples/README.md#通过独立服务调用) 启用第二条路由。默认路由不会读取工作区。
+需要引用一页消费者反馈时，按 [本地洞察示例](examples/README.md#通过独立服务调用) 启用 `insights` 路由。要对整个项目做聚类，使用下方的 ACP 工具。两个示例均需要显式启用。
+
+### 接入 ACP 工具
+
+把 `config.yaml` 的 `model` 换成支持工具调用的模型，在 `extensions.acp_agents` 以名字注册 Agent Client Protocol 程序。[配置模板](config.example.yaml) 包含可取消注释的示例。每项设置 `command`、字符串数组 `args`、`description`、`env` 和 `timeout_seconds`。相对命令从服务启动目录解析。程序在临时目录中运行，文件参数请用绝对路径。密钥用 `env` 里的 `$NAME` 引用。
+
+| 路由 | 行为 |
+| --- | --- |
+| `default` | 模型按需调用 `invoke_acp_agent(agent, prompt)`，工具结果可以进入下一轮模型输入 |
+| `acp` | 在 `agents` 里另加 `name: acp` 后启用。强制一次工具调用，直接返回子进程结果。缺少调用、未知 agent、超时或半截回复都会失败 |
+
+模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。每次调用新建进程与会话，拒绝权限申请，不提供文件和终端接口。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
+
+运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。按现有图的收尾预算，专用路由需要 `max_model_calls >= 2` 和 `max_tool_calls >= 1`，成功时仅调用一次模型。
+
+在其他 Python 项目中用 `uv add '/path/to/acp-flume[acp]'` 安装可选依赖。从 `acp_flume.acp` 导入 `ACPAgent` 和 `build_invoke_acp_agent_tool`，把返回的工具放进现有 `Harness` 的 `tools` 即可。完整的直接返回装配见 [server/delegation.py](server/delegation.py)。
 
 ### 连接已有 PostgreSQL 和 Redis
 
@@ -175,5 +191,6 @@ def gateway(agent: Harness):
 | `make verify` | 严格类型、Ruff、构建、真实编译图和离线测试 |
 | `make verify-sluice` | 服务和适配器类型检查、默认配置、临时 PostgreSQL 与 Redis、SSE 回放、取消、连接释放 |
 | `make verify-live` | 额外接通本地模型和有数据的洞察工作区，逐条核对引用，见[示例说明](examples/README.md) |
+| `make verify-cluster` | 经过真实模型、网关与 ACP 子进程做全量痛点聚类，独立核对每条记录、落库结果和 SSE 回放 |
 
 网关检查需要 Docker，使用与本机启动相同的 Sluice wheel。临时服务绑定回环地址并在退出时清理，不使用业务数据库。
