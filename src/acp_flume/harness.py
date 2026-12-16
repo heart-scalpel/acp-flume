@@ -50,7 +50,10 @@ class Harness:
         )
 
     def _config(self, turn: Turn) -> RunnableConfig:
-        config = RunnableConfig(recursion_limit=self._recursion_limit, metadata={"flume_run_id": turn.run_id})
+        metadata = {"flume_run_id": turn.run_id}
+        if turn.request_id:
+            metadata["request_id"] = turn.request_id
+        config = RunnableConfig(recursion_limit=self._recursion_limit, metadata=metadata)
         if self._persistent:
             if turn.session_id is None:
                 raise ValueError("A session_id is required with a checkpointer")
@@ -60,7 +63,7 @@ class Harness:
 
     async def astream(self, turn: Turn | str) -> AsyncGenerator[Event]:
         """Yield live display events followed by a single Result. Failures propagate."""
-        if isinstance(turn, str):
+        if not isinstance(turn, Turn):
             turn = Turn(query=turn)
         run = Run(turn)
         cards: list[Card] = []

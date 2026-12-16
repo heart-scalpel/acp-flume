@@ -18,6 +18,7 @@ class Turn(_Schema):
 
     query: str = Field(min_length=1, max_length=64_000, pattern=r"\S", repr=False)
     run_id: Identifier = Field(default_factory=lambda: uuid4().hex)
+    request_id: Identifier | None = None
     session_id: Identifier | None = None
     user_id: Identifier | None = None
     zone_id: Identifier | None = None

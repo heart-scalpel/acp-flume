@@ -19,6 +19,7 @@ def to_turn(request: AgentRequest) -> Turn:
     return Turn(
         query=query,
         run_id=run.run_id,
+        request_id=run.request_id,
         session_id=run.session_id,
         user_id=run.user_id,
         zone_id=run.zone_id or None,

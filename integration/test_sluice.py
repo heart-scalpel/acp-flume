@@ -21,6 +21,7 @@ async def test_stream_replay_and_wait(settings: Settings) -> None:
         turn = runtime.context.turn
         assert turn.user_id == "alice" and turn.zone_id is None and turn.session_id == "session"
         assert turn.allowed_tools is None
+        assert turn.request_id == "check-request"
         seen.append(turn.query)
         return "internal observation", Card(tool_type="proof", tool_action="show", tool_result={"id": 17})
 
@@ -33,7 +34,7 @@ async def test_stream_replay_and_wait(settings: Settings) -> None:
     }
     async with gateway(settings, agent) as client:
         assert (await client.get("/ready")).status_code == 200
-        stream = await client.post("/api/runs/stream/default", json=request)
+        stream = await client.post("/api/runs/stream/default", json=request, headers={"X-Request-Id": "check-request"})
         assert stream.status_code == 200, stream.text
         assert "internal observation" not in stream.text
         frames = [
