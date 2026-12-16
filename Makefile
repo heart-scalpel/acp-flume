@@ -3,7 +3,7 @@
 verify: typecheck lint build test
 
 typecheck:
-	uv run --locked mypy src/acp_flume/__init__.py tests
+	uv run --locked mypy $(filter-out src/acp_flume/sluice.py,$(wildcard src/acp_flume/*.py)) tests examples
 
 lint:
 	uv run --locked ruff check .
