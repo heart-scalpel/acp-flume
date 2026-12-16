@@ -40,15 +40,8 @@ logging: {level: WARNING}
 async def gateway(settings: Settings, agent: Harness) -> AsyncIterator[AsyncClient]:
     factory = agent_factory(agent)
     app = create_app(settings, agent_factories={"default": factory, "timed": factory})
-    try:
-        async with (
-            app.router.lifespan_context(app),
-            AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver", headers=HEADERS) as client,
-        ):
-            yield client
-    finally:
-        # Sluice 0.1 creates two explicit Redis pools. The clients don't own those
-        # pools, so close the test sockets after shutdown, before the loop exits.
-        if bridge := getattr(app.state, "stream_bridge", None):
-            await bridge._redis.connection_pool.aclose()
-            await bridge._subscription_redis.connection_pool.aclose()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver", headers=HEADERS) as client,
+    ):
+        yield client
