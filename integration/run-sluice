@@ -25,4 +25,4 @@ redis_port=$(docker port "$redis" 6379/tcp)
 export FLUME_TEST_DATABASE="postgresql+asyncpg://postgres:$POSTGRES_PASSWORD@$pg_port/postgres"
 export FLUME_TEST_REDIS="redis://$redis_port/0"
 export SLUICE_NACOS_ENABLED=false
-python -m pytest integration
+python -m pytest "${1:-integration}"

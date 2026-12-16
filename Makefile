@@ -22,3 +22,7 @@ GATEWAY = uv run --locked --with "$(SLUICE)"
 verify-sluice:
 	$(GATEWAY) python -m mypy --follow-untyped-imports src/acp_flume/sluice.py integration
 	$(GATEWAY) integration/run-sluice
+
+.PHONY: verify-live
+verify-live:
+	$(GATEWAY) integration/run-sluice integration/live_insights.py
