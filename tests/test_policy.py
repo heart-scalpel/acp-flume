@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import aclosing
 
 import pytest
 from langchain.tools import tool
@@ -210,3 +211,26 @@ async def test_incomplete_finish_reasons() -> None:
     assert (await agent.ainvoke("go")).stop_reason == "length"
     with pytest.raises(ModelError, match="blocked"):
         await anext(agent.astream("go"))
+
+
+async def test_closing_stream_cancels_active_tool() -> None:
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    @tool
+    async def read() -> str:
+        """Wait for cancellation."""
+        started.set()
+        try:
+            await asyncio.Event().wait()
+            return "unreachable"
+        finally:
+            stopped.set()
+
+    model = Script(responses=[propose(call("read", "a"))])
+    agent = Harness(model, tools=[read])
+    async with asyncio.timeout(3):
+        async with aclosing(agent.astream("query")) as stream:
+            assert isinstance(await anext(stream), ToolStarted)
+            await started.wait()
+        await stopped.wait()
+    assert len(model.prompts) == 1

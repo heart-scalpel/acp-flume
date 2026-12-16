@@ -22,7 +22,7 @@ HEADERS = {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-
 def settings(tmp_path_factory: pytest.TempPathFactory) -> Settings:
     config: Path = tmp_path_factory.mktemp("gateway") / "config.yaml"
     config.write_text("""
-agents: [{name: default}]
+agents: [{name: default}, {name: timed, timeout_seconds: 0.75}]
 deployment: {mode: single_instance}
 database: {postgres_url: $FLUME_TEST_DATABASE}
 logging: {level: WARNING}
@@ -38,7 +38,8 @@ logging: {level: WARNING}
 
 @asynccontextmanager
 async def gateway(settings: Settings, agent: Harness) -> AsyncIterator[AsyncClient]:
-    app = create_app(settings, agent_factories={"default": agent_factory(agent)})
+    factory = agent_factory(agent)
+    app = create_app(settings, agent_factories={"default": factory, "timed": factory})
     try:
         async with (
             app.router.lifespan_context(app),

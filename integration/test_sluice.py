@@ -111,3 +111,29 @@ async def test_run_can_be_cancelled_and_session_reused(settings: Settings) -> No
         await stopped.wait()
         again = await client.post("/api/runs/wait/default", json=body)
         assert again.json()["output"]["content"] == "ok"
+
+
+async def test_gateway_deadline_is_terminal_not_a_recoverable_tool_timeout(settings: Settings) -> None:
+    stopped = asyncio.Event()
+
+    @tool
+    async def read() -> str:
+        """A slow read that exceeds the route's deadline."""
+        try:
+            await asyncio.Event().wait()
+            return "unreachable"
+        finally:
+            stopped.set()
+
+    agent = Harness(Script(responses=[propose(call("read", "slow"))]), tools=[read])
+    async with gateway(settings, agent) as client, asyncio.timeout(10):
+        stream = await client.post(
+            "/api/runs/stream/timed", json={"platform_input": {"query": "go"}, "business_input": {}}
+        )
+        assert stream.status_code == 200
+        assert "event: agent.error" in stream.text and "AGENT_TIMEOUT" in stream.text
+        assert "event: agent.finished" not in stream.text
+        assert "event: message.completed" not in stream.text
+        row = await client.get(stream.headers["content-location"])
+        assert row.json()["status"] == "timeout" and row.json()["output"] is None
+        assert stopped.is_set()
