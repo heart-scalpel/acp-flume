@@ -68,3 +68,35 @@ async def test_delegation_respects_the_existing_tool_allowlist(options: Options)
     model = Script(responses=[propose(call("invoke_acp_agent", "a", agent="helper", prompt="work"))])
     with pytest.raises(ModelError, match="unavailable tool"):
         await delegator(model, options).ainvoke(Turn(query="go", allowed_tools=frozenset()))
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("missing-agent", "requires extensions.acp_agents"),
+        ("no-tools", "needs a tool call"),
+        ("too-few-calls", "reserved final model call"),
+        ("echo", "need a chat model"),
+    ],
+)
+def test_acp_route_requires_a_usable_tool(
+    change: str, reason: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    monkeypatch.setenv("ACP_PYTHON", sys.executable)
+    monkeypatch.setenv("TEST_SECRET", "never-log-this")
+    model = "echo" if change == "echo" else "{name: local, base_url: 'http://localhost/v1', api_key: $TEST_SECRET}"
+    agent = "{}" if change == "missing-agent" else "{helper: {command: $ACP_PYTHON, description: Test}}"
+    config = tmp_path / "config.yaml"
+    config.write_text(f"""
+agents: [{{name: default}}, {{name: acp}}]
+database: {{postgres_url: $FLUME_TEST_DATABASE}}
+extensions:
+  model: {model}
+  acp_agents: {agent}
+  limits:
+    max_tool_calls: {0 if change == "no-tools" else 1}
+    max_model_calls: {1 if change == "too-few-calls" else 2}
+""")
+    with pytest.raises(ValueError, match=reason) as error:
+        Options.parse(load_app_config(config), settings)
+    assert "never-log-this" not in str(error.value)

@@ -19,19 +19,20 @@ from acp import (
 )
 from acp.schema import AgentMessageChunk, DeniedOutcome, TextContentBlock
 from langchain_core.tools import BaseTool, ToolException, tool
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, TypeAdapter, field_validator
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE = 128_000
 type AgentName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
 type _EnvKey = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")]
+type _Argument = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 
 
 class ACPAgent(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True, allow_inf_nan=False, hide_input_in_errors=True)
     command: str = Field(min_length=1)
     description: str = Field(min_length=1, max_length=1000, pattern=r"\S")
-    args: tuple[str, ...] = Field(default=(), repr=False)
+    args: tuple[_Argument, ...] = Field(default=(), repr=False)
     env: dict[_EnvKey, SecretStr] = Field(default_factory=dict, repr=False)
     timeout_seconds: float = Field(default=30, gt=0)
 
@@ -43,6 +44,13 @@ class ACPAgent(BaseModel):
         if not path:
             raise ValueError("ACP command not found or not executable")
         return str(Path(path).absolute())
+
+    @field_validator("env")
+    @classmethod
+    def environment(cls, env: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        if any("\x00" in value.get_secret_value() for value in env.values()):
+            raise ValueError("Invalid environment value")
+        return env
 
 
 class _Invocation(BaseModel):
@@ -85,6 +93,8 @@ class _Client(Client):
         if init.protocol_version != PROTOCOL_VERSION:
             raise ToolException("Incompatible ACP protocol")
         session = await self.agent.new_session(cwd=cwd)
+        if not session.session_id.strip():
+            raise ToolException("Missing ACP session ID")
         self.session_id = session.session_id
         response = await self.agent.prompt(session_id=session.session_id, prompt=[text_block(prompt)])
         result = "".join(self.chunks)
@@ -109,9 +119,11 @@ def build_invoke_acp_agent_tool(
     agents: Mapping[str, ACPAgent], *, return_direct: bool = False, max_chars: int = _MAX_RESPONSE
 ) -> BaseTool:
     """Expose a fixed set of trusted ACP executables as one asynchronous LangChain tool."""
-    registry = dict(agents)
+    registry = TypeAdapter(dict[AgentName, ACPAgent]).validate_python(dict(agents), strict=True)
     if not registry:
         raise ValueError("Configure at least one ACP agent")
+    if max_chars < 1:
+        raise ValueError("Expected a positive ACP response limit")
     choices = "\n".join(f"- {name}: {spec.description}" for name, spec in registry.items())
 
     @tool(
@@ -128,6 +140,10 @@ def build_invoke_acp_agent_tool(
         except TimeoutError:
             logger.warning("ACP agent=%s timed out", agent)
             raise
+        except RequestError as exc:
+            code = exc.code if type(exc.code) is int else None
+            logger.warning("ACP agent=%s request failed code=%s", agent, code)
+            raise ToolException("ACP request failed") from None
         except Exception as exc:
             # Agent errors and stderr may contain task data, environment values or credentials.
             logger.warning("ACP agent=%s error=%s", agent, type(exc).__name__)

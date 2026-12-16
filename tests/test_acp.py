@@ -50,7 +50,7 @@ async def test_model_cannot_change_the_command_or_target(tmp_path: Path) -> None
     assert not await asyncio.to_thread(marker.exists)
 
 
-@pytest.mark.parametrize("task", ["exit", "partial", "empty", "large"])
+@pytest.mark.parametrize("task", ["exit", "partial", "empty", "large", "rejected"])
 async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.LogCaptureFixture) -> None:
     model = Script(
         responses=[propose(call("invoke_acp_agent", "a", agent="worker", prompt=task)), AIMessage(content="x")]
@@ -60,6 +60,32 @@ async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.Lo
     assert isinstance(events[1], ToolFinished) and not events[1].success
     assert model.prompts[1][-1].text == "Tool failed."
     assert "sensitive diagnostic" not in caplog.text
+    if task == "rejected":
+        assert "code=-32603" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"command": "flume-missing-executable-for-test"},
+        {"args": ("bad\0arg",)},
+        {"env": {"INVALID KEY": "sensitive"}},
+        {"env": {"TOKEN": "sensitive\0value"}},
+        {"timeout_seconds": True},
+        {"timeout_seconds": float("inf")},
+        {"auto_approve_permissions": True},
+    ],
+)
+def test_reject_invalid_program_settings_without_values(invalid: dict[str, object]) -> None:
+    with pytest.raises(ValidationError) as error:
+        ACPAgent.model_validate({"command": sys.executable, "description": "test", **invalid})
+    assert "sensitive" not in str(error.value)
+
+
+def test_agent_names_in_the_prompt_must_be_callable() -> None:
+    spec = ACPAgent(command=sys.executable, description="test")
+    with pytest.raises(ValidationError):
+        build_invoke_acp_agent_tool({"worker\nother": spec})
 
 
 @pytest.mark.parametrize("cancel", [True, False])

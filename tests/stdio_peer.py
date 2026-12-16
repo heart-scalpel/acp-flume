@@ -36,6 +36,9 @@ def main() -> None:
         time.sleep(60)
     if task == "exit":
         sys.exit(3)
+    if task == "rejected":
+        send(id=request["id"], error={"code": -32603, "message": "sensitive diagnostic"})
+        return
     send(
         id=100,
         method="session/request_permission",
