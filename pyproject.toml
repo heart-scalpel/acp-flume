@@ -17,6 +17,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 server = [
+    "agent-client-protocol>=0.12.1,<0.13",
     "fastapi>=0.121.0",
     "httpx>=0.28,<1",
     "langchain-openai>=1.2,<2",

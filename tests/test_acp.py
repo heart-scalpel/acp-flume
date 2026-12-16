@@ -1,0 +1,85 @@
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.tools import BaseTool, ToolException
+from pydantic import SecretStr, ValidationError
+
+from acp_flume import Harness, ToolFinished, ToolStarted
+from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool
+from tests.models import Script, call, propose
+
+
+def peer(*, marker: Path | None = None, timeout: float = 5) -> BaseTool:
+    env = {"EXPLICIT": SecretStr("$literal")}
+    if marker:
+        env["PID_FILE"] = SecretStr(str(marker))
+    spec = ACPAgent(
+        command=sys.executable,
+        args=(str(Path(__file__).with_name("stdio_peer.py").absolute()), "literal argument"),
+        description="Work in a temporary directory",
+        env=env,
+        timeout_seconds=timeout,
+    )
+    return build_invoke_acp_agent_tool({"worker": spec})
+
+
+async def test_acp_isolates_calls_and_collects_only_session_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FLUME_TEST_PRIVATE", "must not pass to child")
+    tool = peer()
+    assert tool.name == "invoke_acp_agent" and set(tool.args) == {"agent", "prompt"}
+    assert "worker" in tool.description and "$literal" not in tool.description
+    results = await asyncio.gather(*(tool.ainvoke({"agent": "worker", "prompt": p}) for p in ("first", "中文")))
+    texts, workspaces = zip(*(r.split("|") for r in results), strict=True)
+    assert texts == ("first", "中文")
+    assert len(set(workspaces)) == 2
+    for workspace in workspaces:
+        assert not await asyncio.to_thread(Path(workspace).exists)
+
+
+async def test_model_cannot_change_the_command_or_target(tmp_path: Path) -> None:
+    marker = tmp_path / "pid"
+    tool = peer(marker=marker)
+    with pytest.raises(ValidationError):
+        await tool.ainvoke({"agent": "worker", "prompt": "test", "command": "unexpected"})
+    with pytest.raises(ToolException):
+        await tool.ainvoke({"agent": "unknown", "prompt": "test"})
+    assert not await asyncio.to_thread(marker.exists)
+
+
+@pytest.mark.parametrize("task", ["exit", "partial", "empty", "large"])
+async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.LogCaptureFixture) -> None:
+    model = Script(
+        responses=[propose(call("invoke_acp_agent", "a", agent="worker", prompt=task)), AIMessage(content="x")]
+    )
+    events = [e async for e in Harness(model, tools=[peer()]).astream("go")]
+    assert isinstance(events[0], ToolStarted)
+    assert isinstance(events[1], ToolFinished) and not events[1].success
+    assert model.prompts[1][-1].text == "Tool failed."
+    assert "sensitive diagnostic" not in caplog.text
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_cancel_and_timeout_reap_the_process(tmp_path: Path, cancel: bool) -> None:
+    marker = tmp_path / "pid"
+    tool = peer(marker=marker, timeout=10 if cancel else 1)
+    task = asyncio.create_task(tool.ainvoke({"agent": "worker", "prompt": "sleep"}))
+
+    def child_pid() -> str:
+        return marker.read_text() if marker.exists() else ""
+
+    async with asyncio.timeout(5):
+        for _ in range(100):
+            if recorded := await asyncio.to_thread(child_pid):
+                break
+            await asyncio.sleep(0.02)
+        pid = int(recorded)
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
+            await task
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
