@@ -1,0 +1,59 @@
+[project]
+name = "sluice-gateway"
+version = "0.1.0"
+description = "Durable, resumable runtime gateway for AI agents: run admission, SSE streaming and replay on PostgreSQL and Redis."
+readme = {text = "Durable, resumable runtime gateway for AI agents.", content-type = "text/plain"}
+license = "MIT"
+requires-python = ">=3.12"
+keywords = ["agent", "llm", "gateway", "sse", "streaming", "fastapi", "postgresql", "redis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "alembic",
+    "asyncpg",
+    "fastapi>=0.121.0",
+    "httpx",
+    "pydantic-settings",
+    "python-dotenv",
+    "pyyaml",
+    "sqlalchemy[asyncio]>=2,<3",
+    "uvicorn[standard]",
+    "opentelemetry-api",
+    "opentelemetry-sdk",
+    "redis>=5.0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/heart-scalpel/sluice"
+Repository = "https://github.com/heart-scalpel/sluice"
+Changelog = "https://github.com/heart-scalpel/sluice/blob/main/CHANGELOG.md"
+
+[project.scripts]
+sluice-migrate = "sluice.migrations:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sluice"]
+include = ["src/sluice/persistence/migrations/**"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+asyncio_mode = "auto"
+pythonpath = ["src"]
+testpaths = ["tests"]

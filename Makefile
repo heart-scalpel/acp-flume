@@ -15,14 +15,11 @@ build:
 test:
 	uv run --locked pytest
 
-SLUICE ?= ../sluice/packages/sluice
-GATEWAY = uv run --locked --with "$(SLUICE)"
-
 .PHONY: verify-sluice
 verify-sluice:
-	$(GATEWAY) python -m mypy --follow-untyped-imports src/acp_flume/sluice.py integration
-	$(GATEWAY) integration/run-sluice
+	uv run --locked python -m mypy --follow-untyped-imports src/acp_flume/sluice.py integration
+	uv run --locked integration/run-sluice
 
 .PHONY: verify-live
 verify-live:
-	$(GATEWAY) integration/run-sluice integration/live_insights.py
+	uv run --locked integration/run-sluice integration/live_insights.py

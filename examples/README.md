@@ -41,4 +41,4 @@ make verify-live
 unset INSIGHTS_TOKEN
 ```
 
-可用 `INSIGHTS_PORT`、`MODEL_PORT`、`MODEL_NAME` 和 `SLUICE` 覆盖联调默认值。验证会启动临时 PostgreSQL 与 Redis，通过 Sluice 的 ASGI 路由发起一次真实查询，再独立读取工作区比对原句、编号、区间和链接。请使用有数据且验证期间不在重新整理的项目。
+可用 `INSIGHTS_PORT`、`MODEL_PORT` 和 `MODEL_NAME` 覆盖联调默认值。验证会启动临时 PostgreSQL 与 Redis，通过仓库内的 Sluice 发起一次真实查询，再独立读取工作区比对原句、编号、区间和链接。请使用有数据且验证期间不在重新整理的项目。

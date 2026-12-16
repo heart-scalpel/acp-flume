@@ -112,4 +112,4 @@ def gateway(agent: Harness):
 | `make verify-sluice` | 适配器和集成测试类型检查、Sluice ASGI、临时 PostgreSQL 与 Redis、SSE 回放和取消 |
 | `make verify-live` | 额外接通本地模型和有数据的洞察工作区，逐条核对引用，见[示例说明](examples/README.md) |
 
-网关检查需要 Docker，默认用 `../sluice/packages/sluice`。可以传 `SLUICE=/path/to/sluice/packages/sluice`。临时服务绑定回环地址并在退出时清理，不使用业务数据库。
+网关检查需要 Docker，使用仓库内的 [Sluice 源码](vendor/README.md)。临时服务绑定回环地址并在退出时清理，不使用业务数据库。

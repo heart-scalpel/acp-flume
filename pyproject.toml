@@ -16,14 +16,23 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = [
+server = [
+    "fastapi>=0.121.0",
     "httpx>=0.28,<1",
     "langchain-openai>=1.2,<2",
+    "sluice-gateway==0.1.0",
+    "uvicorn[standard]",
+]
+dev = [
+    { include-group = "server" },
     "mypy>=1.18",
     "pytest>=8.4",
     "pytest-asyncio>=1.2",
     "ruff>=0.12",
 ]
+
+[tool.uv.sources]
+sluice-gateway = { path = "vendor/sluice", editable = true }
 
 [tool.mypy]
 python_version = "3.12"
@@ -31,6 +40,7 @@ strict = true
 warn_unreachable = true
 
 [tool.ruff]
+extend-exclude = ["vendor"]
 include = ["*.py", "*.pyi", "pyproject.toml"]
 line-length = 120
 target-version = "py312"
