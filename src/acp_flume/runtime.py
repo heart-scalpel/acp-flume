@@ -1,0 +1,148 @@
+"""One policy around LangChain's model and tool nodes. All mutable state belongs to a run."""
+
+import asyncio
+import json
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+
+from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse, ToolCallRequest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages.ai import UsageMetadata, add_usage
+from langchain_core.tools import BaseTool, ToolException
+from langgraph.types import Command
+
+from .types import Card, Limits, ModelError, StopReason, ToolFinished, ToolStarted, Turn, Usage
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class Run:
+    """Available to tools as `runtime.context` with `ToolRuntime[Run]`."""
+
+    turn: Turn
+    reason: StopReason = "completed"
+    model_calls: int = 0
+    tool_calls: int = 0
+    tokens: UsageMetadata = field(
+        default_factory=lambda: UsageMetadata(input_tokens=0, output_tokens=0, total_tokens=0)
+    )
+    calls: Counter[str] = field(default_factory=Counter)
+    call_ids: set[str] = field(default_factory=set)
+
+    def usage(self) -> Usage:
+        return Usage(
+            model_calls=self.model_calls,
+            tool_calls=self.tool_calls,
+            input_tokens=self.tokens["input_tokens"],
+            output_tokens=self.tokens["output_tokens"],
+            total_tokens=self.tokens["total_tokens"],
+            cached_tokens=self.tokens.get("input_token_details", {}).get("cache_read", 0),
+            reasoning_tokens=self.tokens.get("output_token_details", {}).get("reasoning", 0),
+        )
+
+
+class RunPolicy(AgentMiddleware[AgentState, Run]):
+    def __init__(self, limits: Limits) -> None:
+        self.limits = limits
+
+    def _check_batch(self, run: Run, message: AIMessage, visible: set[str]) -> None:
+        """Admit the entire batch before LangGraph fans out calls in parallel."""
+        for call in message.tool_calls:
+            if call["name"] not in visible:
+                raise ModelError("Model requested an unavailable tool")
+            call_id = call.get("id")
+            if not call_id or not call_id.strip() or len(call_id) > 256 or call_id in run.call_ids:
+                raise ModelError("Missing, invalid or duplicate tool call ID")
+            run.call_ids.add(call_id)
+            key = json.dumps([call["name"], call["args"]], sort_keys=True, allow_nan=False)
+            run.calls[key] += 1
+            if run.calls[key] > self.limits.max_identical_calls:
+                run.reason = "repeat"
+
+        if run.tool_calls + len(message.tool_calls) > self.limits.max_tool_calls:
+            run.reason = "budget"
+        if self.limits.max_tokens is not None and run.tokens["total_tokens"] >= self.limits.max_tokens:
+            run.reason = "budget"
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Run],
+        handler: Callable[[ModelRequest[Run]], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        run = request.runtime.context
+        allowed = run.turn.allowed_tools
+        tools = [t for t in request.tools if isinstance(t, BaseTool) and (allowed is None or t.name in allowed)]
+        if tools and (
+            run.model_calls + 1 >= self.limits.max_model_calls or run.tool_calls >= self.limits.max_tool_calls
+        ):
+            run.reason = "budget"
+
+        while run.model_calls < self.limits.max_model_calls:
+            if run.reason != "completed":
+                tools = []
+                hint = HumanMessage(
+                    content="Stop calling tools. Answer now from available evidence and state any gaps."
+                )
+                request = request.override(messages=[*request.messages, hint])
+            response = await handler(request.override(tools=[*tools]))
+            run.model_calls += 1
+            if len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
+                raise ModelError("Expected one assistant message")
+            message = response.result[0]
+            run.tokens = add_usage(run.tokens, message.usage_metadata)
+            metadata = message.response_metadata
+            finish = str(metadata.get("finish_reason") or metadata.get("stop_reason") or "").lower()
+            if finish in {"content_filter", "safety", "blocked", "recitation"}:
+                raise ModelError("Provider blocked the response")
+            if message.invalid_tool_calls:
+                raise ModelError("Invalid tool call")
+            if finish in {"length", "max_tokens", "max_output_tokens"} or metadata.get("status") == "incomplete":
+                if message.tool_calls:
+                    raise ModelError("Provider truncated the tool call")
+                run.reason = "length"
+            if not message.tool_calls:
+                if not message.text.strip():
+                    raise ModelError("Empty assistant message")
+                return response
+            self._check_batch(run, message, {t.name for t in tools})
+            if run.reason == "completed":
+                return response
+            # Discard the rejected proposal without adding dangling calls to history.
+        raise ModelError("Model call budget exhausted")
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[str]]],
+    ) -> ToolMessage | Command[str]:
+        run: object = request.runtime.context
+        if not isinstance(run, Run):
+            raise RuntimeError("Missing run context")
+        name, call_id = request.tool_call["name"], request.tool_call.get("id")
+        if not call_id or call_id not in run.call_ids or not request.tool:
+            raise ModelError("Unapproved tool call")
+        run.tool_calls += 1
+        emit = request.runtime.stream_writer
+        emit(ToolStarted(tool_call_id=call_id, tool_name=name))
+        try:
+            async with asyncio.timeout(self.limits.tool_timeout):
+                result = await handler(request)
+        except (TimeoutError, ToolException) as exc:
+            logger.warning("run=%s tool=%s error=%s", run.turn.run_id, name, type(exc).__name__)
+            detail = "timed out" if isinstance(exc, TimeoutError) else "failed"
+            result = ToolMessage(content=f"Tool {detail}.", name=name, tool_call_id=call_id, status="error")
+
+        success = not isinstance(result, ToolMessage) or result.status == "success"
+        emit(ToolFinished(tool_call_id=call_id, tool_name=name, success=success))
+        if isinstance(result, ToolMessage):
+            if success and isinstance(result.artifact, Card):
+                emit(result.artifact)
+                result = result.model_copy(update={"artifact": None})
+            limit = self.limits.max_tool_chars
+            if isinstance(result.content, str) and len(result.content) > limit:
+                marker = "\n[truncated]"
+                result = result.model_copy(update={"content": result.content[: limit - len(marker)] + marker})
+        return result
