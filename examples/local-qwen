@@ -1,0 +1,25 @@
+#!/bin/sh
+# Optional local model server for the standard consumer-insights Compose installation.
+set -eu
+image=${INSIGHTS_IMAGE:-consumer-insights:local}
+volume=${INSIGHTS_MODEL_VOLUME:-consumer-insights_modelcache}
+port=${MODEL_PORT:-8000}
+case "$port" in *[!0-9]*) echo "MODEL_PORT must be a number" >&2; exit 2;; esac
+docker volume inspect "$volume" >/dev/null
+exec docker run --rm --init --pull=never --read-only --tmpfs /tmp --memory 4900m \
+    --cap-drop ALL --security-opt no-new-privileges:true \
+    -p "127.0.0.1:$port:8000" --mount "type=volume,src=$volume,dst=/models,readonly" \
+    --entrypoint sh "$image" -ec '
+        model=/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+        test -r "$model" || { echo "Install the Qwen3 4B model in consumer-insights first." >&2; exit 1; }
+        # The workspace ships llama_cpp without this optional server dependency.
+        cat > /tmp/server.txt <<REQ
+starlette-context==0.5.1 --hash=sha256:df55da1d7ae3453e89874b9d5c1d40a98dd2f1293c37791dd7c1a907087c9b5e --hash=sha256:f6025753f8ede041778b2f2c3823e2da9df3c2d94832575bcb59374216b7c2b2
+REQ
+        pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps \
+            --require-hashes --target /tmp/libs -r /tmp/server.txt
+        export PYTHONPATH=/tmp/libs
+        exec python -m llama_cpp.server --host 0.0.0.0 --port 8000 --model "$model" --model_alias local \
+            --chat_format chatml-function-calling --n_ctx 3072 --n_batch 128 --n_ubatch 128 \
+            --n_threads 4 --n_threads_batch 4 --logits_all false --verbose false
+    '
