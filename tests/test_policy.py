@@ -184,3 +184,29 @@ async def test_long_tool_results_are_bounded() -> None:
     observation = model.prompts[-1][-1]
     assert len(observation.text) == 128
     assert observation.text.endswith("[truncated]")
+
+
+async def test_missing_usage_cannot_bypass_opt_in_token_budget() -> None:
+    @tool
+    async def read() -> str:
+        """Should not execute without accounting."""
+        raise AssertionError("unmetered batch executed")
+
+    model = Script(responses=[propose(call("read", "a")), AIMessage(content="no evidence")])
+    result = await Harness(model, tools=[read], limits=Limits(max_tokens=100)).ainvoke("go")
+    assert result.usage.model_calls == result.usage.unmetered_calls == 2
+    assert result.usage.tool_calls == 0
+    assert result.stop_reason == "budget"
+
+
+async def test_incomplete_finish_reasons() -> None:
+    def partial(reason: str) -> AIMessage:
+        return AIMessage(
+            content="partial", response_metadata={"status": "incomplete", "incomplete_details": {"reason": reason}}
+        )
+
+    model = Script(responses=[partial("max_output_tokens"), partial("content_filter")])
+    agent = Harness(model, stream_tokens=False)
+    assert (await agent.ainvoke("go")).stop_reason == "length"
+    with pytest.raises(ModelError, match="blocked"):
+        await anext(agent.astream("go"))

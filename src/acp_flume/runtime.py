@@ -26,16 +26,18 @@ class Run:
     turn: Turn
     reason: StopReason = "completed"
     model_calls: int = 0
+    metered_calls: int = 0
     tool_calls: int = 0
     tokens: UsageMetadata = field(
         default_factory=lambda: UsageMetadata(input_tokens=0, output_tokens=0, total_tokens=0)
     )
-    calls: Counter[str] = field(default_factory=Counter)
-    approved: dict[str, str | None] = field(default_factory=dict)
+    calls: Counter[str] = field(default_factory=Counter, repr=False)
+    approved: dict[str, str | None] = field(default_factory=dict, repr=False)
 
     def usage(self) -> Usage:
         return Usage(
             model_calls=self.model_calls,
+            unmetered_calls=self.model_calls - self.metered_calls,
             tool_calls=self.tool_calls,
             input_tokens=self.tokens["input_tokens"],
             output_tokens=self.tokens["output_tokens"],
@@ -47,6 +49,34 @@ class Run:
 
 def _signature(call: ToolCall) -> str:
     return json.dumps([call["name"], call["args"]], sort_keys=True, allow_nan=False)
+
+
+def _check_response(run: Run, response: ModelResponse) -> AIMessage:
+    if len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
+        raise ModelError("Expected one assistant message")
+    message = response.result[0]
+    usage = message.usage_metadata
+    if usage and usage["total_tokens"] > 0:
+        run.tokens = add_usage(run.tokens, usage)
+        run.metered_calls += 1
+
+    metadata = message.response_metadata
+    details = metadata.get("incomplete_details")
+    finish = metadata.get("finish_reason") or metadata.get("stop_reason")
+    if not finish and isinstance(details, dict):
+        finish = details.get("reason")
+    reason = str(finish).lower()
+    if reason in {"content_filter", "safety", "blocked", "recitation"}:
+        raise ModelError("Provider blocked the response")
+    if message.invalid_tool_calls:
+        raise ModelError("Invalid tool call")
+    if reason in {"length", "max_tokens", "max_output_tokens"} or metadata.get("status") == "incomplete":
+        if message.tool_calls:
+            raise ModelError("Provider truncated the tool call")
+        run.reason = "length"
+    if not message.tool_calls and not message.text.strip():
+        raise ModelError("Empty assistant message")
+    return message
 
 
 def _observation(result: ToolMessage | Command[str], call_id: str) -> ToolMessage:
@@ -90,24 +120,29 @@ class RunPolicy[State: AgentState](AgentMiddleware[State, Run]):
 
     def _check_batch(self, run: Run, message: AIMessage, visible: dict[str, BaseTool]) -> None:
         """Admit the entire batch before LangGraph fans out calls in parallel."""
+        batch: dict[str, str] = {}
         for call in message.tool_calls:
             if call["name"] not in visible:
                 raise ModelError("Model requested an unavailable tool")
             if visible[call["name"]].return_direct and len(message.tool_calls) != 1:
                 raise ModelError("A direct-return tool must be called alone")
             call_id = call.get("id")
-            if not call_id or not call_id.strip() or len(call_id) > 256 or call_id in run.approved:
+            if not call_id or not call_id.strip() or len(call_id) > 256 or call_id in run.approved or call_id in batch:
                 raise ModelError("Missing, invalid or duplicate tool call ID")
             key = _signature(call)
-            run.approved[call_id] = key
+            batch[call_id] = key
             run.calls[key] += 1
             if run.calls[key] > self.limits.max_identical_calls:
                 run.reason = "repeat"
 
         if run.tool_calls + len(message.tool_calls) > self.limits.max_tool_calls:
             run.reason = "budget"
-        if self.limits.max_tokens is not None and run.tokens["total_tokens"] >= self.limits.max_tokens:
+        if self.limits.max_tokens is not None and (
+            run.metered_calls != run.model_calls or run.tokens["total_tokens"] >= self.limits.max_tokens
+        ):
             run.reason = "budget"
+        if run.reason == "completed":
+            run.approved.update(batch)
 
     async def awrap_model_call(
         self,
@@ -131,23 +166,8 @@ class RunPolicy[State: AgentState](AgentMiddleware[State, Run]):
                 request = request.override(messages=[*request.messages, hint])
             run.model_calls += 1
             response = await handler(request.override(tools=[*tools]))
-            if len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
-                raise ModelError("Expected one assistant message")
-            message = response.result[0]
-            run.tokens = add_usage(run.tokens, message.usage_metadata)
-            metadata = message.response_metadata
-            finish = str(metadata.get("finish_reason") or metadata.get("stop_reason") or "").lower()
-            if finish in {"content_filter", "safety", "blocked", "recitation"}:
-                raise ModelError("Provider blocked the response")
-            if message.invalid_tool_calls:
-                raise ModelError("Invalid tool call")
-            if finish in {"length", "max_tokens", "max_output_tokens"} or metadata.get("status") == "incomplete":
-                if message.tool_calls:
-                    raise ModelError("Provider truncated the tool call")
-                run.reason = "length"
+            message = _check_response(run, response)
             if not message.tool_calls:
-                if not message.text.strip():
-                    raise ModelError("Empty assistant message")
                 return response
             self._check_batch(run, message, {t.name: t for t in tools})
             if run.reason == "completed":

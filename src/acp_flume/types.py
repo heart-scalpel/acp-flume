@@ -16,7 +16,7 @@ class _Schema(BaseModel):
 class Turn(_Schema):
     """The query is user input. Identity and permissions come from the embedding service."""
 
-    query: str = Field(min_length=1, max_length=64_000, pattern=r"\S")
+    query: str = Field(min_length=1, max_length=64_000, pattern=r"\S", repr=False)
     run_id: Identifier = Field(default_factory=lambda: uuid4().hex)
     session_id: Identifier | None = None
     user_id: Identifier | None = None
@@ -59,6 +59,7 @@ class Card(_Schema):
 
 class Usage(_Schema):
     model_calls: int = Field(ge=0)
+    unmetered_calls: int = Field(default=0, ge=0)
     tool_calls: int = Field(ge=0)
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
