@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,29 @@ def test_echo_is_development_only(service: Settings) -> None:
     production = service.model_copy(update={"environment": "production"})
     with pytest.raises(ValueError, match="development only"):
         Options.parse(app, production)
+
+
+def test_cli_example_resolves_native_agy_and_local_adapters(
+    service: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = Path("examples/cli.yaml").absolute()
+    adapters = tmp_path / ".local/acp/node_modules/.bin"
+    adapters.mkdir(parents=True)
+    for program in (adapters / "codex-acp", adapters / "claude-agent-acp", tmp_path / "agy"):
+        program.symlink_to(sys.executable)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("FLUME_CODEX_PATH", sys.executable)
+    monkeypatch.setenv("FLUME_CLAUDE_PATH", sys.executable)
+    monkeypatch.setenv("FLUME_MODEL_API_KEY", "local")
+
+    options = Options.parse(load_app_config(config), service)
+    assert set(options.acp_agents) == {"codex", "claude", "agy"}
+    agy = options.acp_agents["agy"]
+    assert agy.command == str(tmp_path / "agy")
+    assert agy.args == ("acp", "--sandbox", "--disable-telemetry")
+    assert agy.session_mode == "plan" and not agy.env
+    assert agy.timeout_seconds < options.limits.tool_timeout
 
 
 @pytest.mark.parametrize(
