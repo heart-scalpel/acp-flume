@@ -7,18 +7,32 @@ port=${MODEL_PORT:-8000}
 case "$port" in *[!0-9]*) echo "MODEL_PORT must be a number" >&2; exit 2;; esac
 docker volume inspect "$volume" >/dev/null
 exec docker run --rm --init --pull=never --read-only --tmpfs /tmp --memory 4900m \
+    --tmpfs /opt/flume-libs:exec,nosuid,nodev,size=192m,mode=1777 \
     --cap-drop ALL --security-opt no-new-privileges:true \
     -p "127.0.0.1:$port:8000" --mount "type=volume,src=$volume,dst=/models,readonly" \
     --entrypoint sh "$image" -ec '
         model=/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
         test -r "$model" || { echo "Install the Qwen3 4B model in consumer-insights first." >&2; exit 1; }
-        # The workspace ships llama_cpp without this optional server dependency.
         cat > /tmp/server.txt <<REQ
 starlette-context==0.5.1 --hash=sha256:df55da1d7ae3453e89874b9d5c1d40a98dd2f1293c37791dd7c1a907087c9b5e --hash=sha256:f6025753f8ede041778b2f2c3823e2da9df3c2d94832575bcb59374216b7c2b2
 REQ
-        pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps \
-            --require-hashes --target /tmp/libs -r /tmp/server.txt
-        export PYTHONPATH=/tmp/libs
+        # CLI-only images no longer ship llama.cpp. Keep native code off the noexec /tmp mount.
+        if ! python -c "import llama_cpp" 2>/dev/null; then
+            arch=$(uname -m)
+            case "$arch" in
+                aarch64) digest=b19a44ea2b83bff36670b1173c36198d3b5dc6627facdb76a4fc5c7e454c258e ;;
+                x86_64) digest=ca1b372a3f5b30dcd0a73179a33b0f675adbb805bc64f6f656f208a71ff631d4 ;;
+                *) echo "No pinned llama.cpp wheel for $arch" >&2; exit 1 ;;
+            esac
+            cat >> /tmp/server.txt <<REQ
+https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.19/llama_cpp_python-0.3.19-cp312-cp312-linux_${arch}.whl --hash=sha256:$digest
+diskcache==5.6.4 --hash=sha256:b7e1a5b62f7a3846abce2e809251c681af45e53f6b1f2ef30d354026cdafb622
+Jinja2==3.1.6 --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+REQ
+        fi
+        export PYTHONPATH=/opt/flume-libs
+        pip install --timeout 90 --disable-pip-version-check --no-cache-dir --only-binary=:all: --no-deps \
+            --require-hashes --target "$PYTHONPATH" -r /tmp/server.txt
         exec python -m llama_cpp.server --host 0.0.0.0 --port 8000 --model "$model" --model_alias local \
             --chat_format chatml-function-calling --n_ctx 3072 --n_batch 128 --n_ubatch 128 \
             --n_threads 4 --n_threads_batch 4 --logits_all false --verbose false

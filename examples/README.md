@@ -14,7 +14,9 @@
 ./examples/local-qwen
 ```
 
-脚本使用已有的 `consumer-insights:local` 镜像和 `consumer-insights_modelcache` 卷，默认监听 `127.0.0.1:8000`。可以设置 `INSIGHTS_IMAGE`、`INSIGHTS_MODEL_VOLUME` 和 `MODEL_PORT`。容器只读挂载权重，每次启动从 PyPI 安装校验过哈希的 `starlette-context` 到临时目录。容器内存上限约 4.8 GiB，模型上下文 3,072 tokens。等待 Uvicorn 就绪，使用后按 Ctrl+C 结束。该服务只用于本机开发。
+脚本使用已有的 `consumer-insights:local` 镜像和 `consumer-insights_modelcache` 卷，默认监听 `127.0.0.1:8000`。可以设置 `INSIGHTS_IMAGE`、`INSIGHTS_MODEL_VOLUME` 和 `MODEL_PORT`。容器只读挂载权重，内存上限约 4.8 GiB，模型上下文 3,072 tokens。等待 Uvicorn 就绪，使用后按 Ctrl+C 结束。该服务只用于本机开发。
+
+每次启动会从 PyPI 下载 `starlette-context`。若镜像缺少 `llama_cpp`，脚本还会从 GitHub Releases 和 PyPI 下载推理依赖，支持 Linux 下的 CPython 3.12（ARM64 和 x86_64）。所有下载均校验 SHA-256，包只安装到容器内的临时目录。
 
 第二个终端执行以下命令。把项目编号换成自己工作区的值。令牌通过环境传给客户端，命令不会打印令牌。
 
