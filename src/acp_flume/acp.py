@@ -3,8 +3,8 @@
 import asyncio
 import logging
 import shutil
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
@@ -130,6 +130,7 @@ class _Client:
         self.size = 0
         self.limit = limit
         self.invalid = False
+        self.on_text: Callable[[str], None] | None = None
 
     async def handle(self, method: str, params: object, is_notification: bool) -> rpc.RequestPermissionResponse | None:
         if not is_notification:
@@ -154,6 +155,8 @@ class _Client:
             self.size += len(text)
             if text and self.size <= self.limit:
                 self.chunks.append(text)
+                if self.on_text:
+                    self.on_text(text)
         return None
 
     async def start(self, conn: Connection, cwd: str, spec: ACPAgent) -> _Options:
@@ -169,37 +172,28 @@ class _Client:
         self.session_id = session.session_id
         return options
 
-    async def prompt(self, conn: Connection, prompt: str) -> str:
+    async def prompt(self, conn: Connection, prompt: str, on_text: Callable[[str], None] | None = None) -> str:
         if self.session_id is None:
             raise ToolException("Missing ACP session ID")
+        self.chunks.clear()
+        self.size = 0
+        self.invalid = False
+        self.on_text = on_text
         task = rpc.PromptRequest(session_id=self.session_id, prompt=[text_block(prompt)])
-        response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
+        try:
+            response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
+        finally:
+            self.on_text = None
         result = "".join(self.chunks)
         if self.invalid or response.stop_reason != "end_turn" or not result.strip() or self.size > self.limit:
             raise ToolException("Incomplete ACP response")
         return result
 
 
-@asynccontextmanager
-async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Connection, _Options]]:
-    env = {key: value.get_secret_value() for key, value in spec.env.items()}
+@contextmanager
+def _acp_errors() -> Iterator[None]:
     try:
-        with TemporaryDirectory(prefix="flume-acp-") as cwd:
-            async with (
-                asyncio.timeout(spec.timeout_seconds),
-                spawn_stdio_connection(
-                    client.handle,
-                    spec.command,
-                    *spec.args,
-                    cwd=cwd,
-                    env=env,
-                    stderr=asyncio.subprocess.DEVNULL,
-                    limit=1_048_576,
-                    shutdown_timeout=0.5,
-                ) as (conn, _),
-            ):
-                options = await client.start(conn, cwd, spec)
-                yield conn, options
+        yield
     except (TimeoutError, ToolException):
         raise
     except RequestError as exc:
@@ -212,10 +206,64 @@ async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Conne
         raise ToolException("ACP invocation failed") from None
 
 
+@asynccontextmanager
+async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Connection, _Options]]:
+    env = {key: value.get_secret_value() for key, value in spec.env.items()}
+    async with AsyncExitStack() as stack:
+        with _acp_errors():
+            cwd = stack.enter_context(TemporaryDirectory(prefix="flume-acp-"))
+            transport = spawn_stdio_connection(
+                client.handle,
+                spec.command,
+                *spec.args,
+                cwd=cwd,
+                env=env,
+                stderr=asyncio.subprocess.DEVNULL,
+                limit=1_048_576,
+                shutdown_timeout=0.5,
+            )
+            async with asyncio.timeout(spec.timeout_seconds):
+                conn, _ = await stack.enter_async_context(transport)
+                options = await client.start(conn, cwd, spec)
+        yield conn, options
+
+
+class ACPConversation:
+    """One configured ACP session. A failed or interrupted turn retires the connection."""
+
+    def __init__(self, client: _Client, conn: Connection, timeout: float) -> None:
+        self._client = client
+        self._conn = conn
+        self._timeout = timeout
+        self._ready = True
+
+    async def prompt(self, prompt: str, *, on_text: Callable[[str], None] | None = None) -> str:
+        if not self._ready:
+            raise ToolException("ACP session is busy or interrupted")
+        if not prompt.strip() or len(prompt) > 16_000:
+            raise ValueError("Invalid ACP prompt length")
+        self._ready = False
+        with _acp_errors():
+            async with asyncio.timeout(self._timeout):
+                answer = await self._client.prompt(self._conn, prompt, on_text)
+        self._ready = True
+        return answer
+
+
+@asynccontextmanager
+async def open_conversation(spec: ACPAgent, *, max_chars: int = _MAX_RESPONSE) -> AsyncIterator[ACPConversation]:
+    """Keep the temporary directory and the isolated stdio process alive across turns."""
+    if max_chars < 1:
+        raise ValueError("Expected a positive ACP response limit")
+    client = _Client(min(max_chars, _MAX_RESPONSE))
+    async with _session(spec, client) as (conn, _):
+        yield ACPConversation(client, conn, spec.timeout_seconds)
+
+
 async def list_models(spec: ACPAgent, *, model: str | None = None) -> dict[str, ACPSelector]:
     """Inspect a fresh session without prompting, even when the configured selections are stale."""
     probe = ACPAgent.model_validate({**spec.model_dump(), "model": model, "reasoning_effort": None})
-    async with _session(probe, _Client(0)) as (_, options):
+    async with asyncio.timeout(spec.timeout_seconds), _session(probe, _Client(0)) as (_, options):
         return {key: choice for key in _SELECTORS if (choice := _selector(options, key))}
 
 
@@ -245,10 +293,9 @@ def build_invoke_acp_agent_tool(
         if spec is None:
             raise ToolException("Unknown ACP agent")
         logger.info("Invoking ACP agent=%s", agent)
-        client = _Client(min(max_chars, _MAX_RESPONSE))
         try:
-            async with _session(spec, client) as (conn, _):
-                return await client.prompt(conn, prompt)
+            async with asyncio.timeout(spec.timeout_seconds), open_conversation(spec, max_chars=max_chars) as session:
+                return await session.prompt(prompt)
         except TimeoutError:
             logger.warning("ACP agent=%s timed out", agent)
             raise

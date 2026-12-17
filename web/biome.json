@@ -1,0 +1,8 @@
+{
+  "files": {
+    "includes": ["src/**", "tests/**", "*.ts", "*.mjs", "!src/contract.*", "!src/validate.*"]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space", "lineWidth": 110 },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "javascript": { "formatter": { "semicolons": "asNeeded" } }
+}

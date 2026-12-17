@@ -1,0 +1,24 @@
+"""Generate the web contract directly from the persisted and wire models."""
+
+import json
+from pathlib import Path
+
+from .models import Ask, Contract, Exchange, Failure, Note, OpenTopic, Return, Session, Threads, Topic, Workspace
+
+
+class Api(Contract):
+    workspace: Workspace
+    session: Session
+    exchange: Exchange
+    ask: Ask
+    transfer: Return
+    threads: Threads
+    failure: Failure
+    topic: Topic
+    open_topic: OpenTopic
+    note: Note
+
+
+if __name__ == "__main__":
+    schema = Api.model_json_schema(mode="serialization")
+    (Path(__file__).resolve().parents[2] / "web/src/contract.json").write_text(json.dumps(schema, ensure_ascii=False))

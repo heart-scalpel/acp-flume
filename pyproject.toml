@@ -43,6 +43,10 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 
+[[tool.mypy.overrides]]
+module = ["sluice", "sluice.*"]
+follow_untyped_imports = true
+
 [tool.ruff]
 include = ["*.py", "*.pyi", "pyproject.toml"]
 line-length = 120

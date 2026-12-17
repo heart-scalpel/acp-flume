@@ -1,6 +1,7 @@
 .PHONY: help config install install-acp doctor dev demo start migrate stop verify typecheck lint build test
 
 RUN = uv run --locked --env-file .env
+DESK_PORT ?= 2028
 API = $(RUN) uvicorn server.app:create_app --factory --host 127.0.0.1 --timeout-graceful-shutdown 15
 COMPOSE = docker compose -f compose.yaml
 
@@ -8,6 +9,12 @@ help:
 	@echo 'make config        生成缺少的 config.yaml 和 .env，保留已有内容'
 	@echo 'make install       安装锁定的开发环境和本地 Sluice'
 	@echo 'make install-acp   将 Codex 和 Claude 的可选适配器装入 .local/acp'
+	@echo 'make quickstart    配置实时讨论、安装 Codex 技能并启动 Web，无需 Docker'
+	@echo 'make setup         仅安装工作台和技能，首次调用技能时启动 Web'
+	@echo 'make web           在 127.0.0.1:2028 启动 ACP 会话工作台，无需 Docker'
+	@echo 'make install-skill 让所有本机 Codex 聊天都能使用 acp-flume 技能'
+	@echo 'make verify-web    校验工作台、构建并运行 Chrome 端到端测试'
+	@echo 'make verify-codex  用本机 Codex CLI、临时账户目录和离线模型验证聊天回传'
 	@echo 'make doctor        校验配置，不连接外部服务'
 	@echo 'make dev           启动本机 PostgreSQL、Redis，迁移并运行热重载 API'
 	@echo 'make demo          向本机 default 路由发送一个问题，查看 SSE 原文'
@@ -88,3 +95,43 @@ verify-live:
 .PHONY: verify-cluster
 verify-cluster:
 	uv run --locked integration/run-sluice integration/live_cluster.py -s
+
+.PHONY: setup quickstart web web-build install-skill verify-web verify-codex
+
+setup: .env
+	$(RUN) python -m server.desk.setup
+	$(MAKE) install-acp
+	$(MAKE) doctor
+	$(MAKE) install-skill
+
+quickstart: setup
+	@echo "实时讨论 · http://127.0.0.1:$(DESK_PORT)/#topic/new"
+	$(RUN) python -m server.desk --port "$(DESK_PORT)" --reuse
+
+web/node_modules/.installed: web/package-lock.json web/package.json
+	npm --prefix web ci --ignore-scripts --no-audit --no-fund
+	touch "$@"
+
+web-build: web/node_modules/.installed
+	npm --prefix web run build
+
+web: config web-build
+	$(RUN) python -m server.desk --port "$(DESK_PORT)" --reuse
+
+install-skill: config web-build
+	@set -eu; dir="$$HOME/.agents/skills"; target="$$dir/acp-flume"; src="$(CURDIR)/skills/acp-flume"; \
+		mkdir -p "$$dir"; \
+		if [ ! -e "$$target" ] && [ ! -L "$$target" ]; then ln -s "$$src" "$$target"; \
+		elif [ ! "$$target" -ef "$$src" ]; then echo "已有同名技能，保留 $$target" >&2; exit 1; fi; \
+		echo "ACP Flume · $$target"
+
+verify-web: web/node_modules/.installed
+	uv run --locked mypy --follow-untyped-imports server/desk skills/acp-flume/scripts/flume
+	uv run --locked pytest tests/test_desk.py tests/test_desk_setup.py
+	npm --prefix web run typecheck
+	npm --prefix web run lint
+	npm --prefix web run build
+	env -u NO_COLOR npm --prefix web test
+
+verify-codex: config
+	$(RUN) pytest integration/desk_codex.py

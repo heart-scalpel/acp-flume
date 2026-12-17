@@ -1,0 +1,325 @@
+"""Opt-in round trip through the installed Codex CLI, with an isolated home and local model."""
+
+import asyncio
+import json
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event
+from threading import Thread as Worker
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from server.desk.codex import Codex
+from server.desk.models import (
+    Ask,
+    Delivery,
+    Dispatch,
+    Exchange,
+    Note,
+    Post,
+    Reply,
+    Round,
+    Thread,
+    Topic,
+    TopicInfo,
+    uid,
+)
+from server.desk.store import Store, now
+
+
+@pytest.fixture
+def allow_reply() -> Event:
+    signal = Event()
+    signal.set()
+    return signal
+
+
+@pytest.fixture
+def local_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_reply: Event) -> Iterator[list[bytes]]:
+    requests: list[bytes] = []
+
+    class LocalModel(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(self.rfile.read(int(self.headers["Content-Length"])))
+            held = not allow_reply.is_set()
+            if not allow_reply.wait(20):
+                self.send_error(504)
+                return
+            item = {
+                "id": "msg_1",
+                "type": "message",
+                "status": "completed",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Flume OK", "annotations": []}],
+            }
+            response = {"id": "resp_1", "object": "response", "status": "in_progress", "output": []}
+            events: dict[str, dict[str, object]] = {
+                "response.created": {"response": response},
+                "response.output_item.done": {"output_index": 0, "item": item},
+                "response.completed": {"response": {**response, "status": "completed", "output": [item]}},
+            }
+            stream = "".join(
+                f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n" for kind, data in events.items()
+            ).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(stream)))
+                self.end_headers()
+                self.wfile.write(stream)
+            except (BrokenPipeError, ConnectionResetError):
+                if not held:
+                    raise
+                self.log_message("Client interrupted the held request")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with ThreadingHTTPServer(("127.0.0.1", 0), LocalModel) as server:
+        (tmp_path / "config.toml").write_text(f"""model_provider = "localqa"
+model = "gpt-5.4"
+[model_providers.localqa]
+name = "Local QA"
+base_url = "http://127.0.0.1:{server.server_port}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+requires_openai_auth = false
+""")
+        worker = Worker(target=server.serve_forever)
+        worker.start()
+        try:
+            yield requests
+        finally:
+            allow_reply.set()
+            server.shutdown()
+            worker.join()
+
+
+async def test_codex_creates_thread_and_persists_queued_answer(local_model: list[bytes]) -> None:
+    codex = Codex(port=21728)
+    turn = Exchange(
+        session_id=str(uuid4()),
+        request=Ask(id=str(uuid4()), agent="claude", question="flume-question", context="private-note"),
+        destination="new",
+        created_at=now(),
+        status="completed",
+        answer="flume-answer",
+    )
+    receipts: list[tuple[str, str]] = []
+
+    def record(thread: Thread, status: str) -> None:
+        receipts.append((thread.id, status))
+
+    async with asyncio.timeout(60):
+        await codex.deliver(turn, Delivery(id=str(uuid4()), target="new", status="sending"), record)
+        thread_id = receipts[0][0]
+        assert receipts == [(thread_id, "sending"), (thread_id, "sent")]
+        async with codex.connect() as rpc:
+            read = await rpc.call("thread/read", threadId=thread_id, includeTurns=True)
+            assert isinstance(read, dict)
+            (first,) = read["thread"]["turns"]
+            assert first["status"] == "completed"
+            assert [item["type"] for item in first["items"]] == ["userMessage", "agentMessage"]
+            assert "Flume OK" in str(first)
+        threads = await codex.list_threads("", None)
+        assert [t.id for t in threads.items] == [thread_id]
+        delivery = Delivery(id=str(uuid4()), target=thread_id, status="sending")
+        await codex.deliver(turn, delivery, record)
+        assert receipts[-1] == (thread_id, "queued")
+        async with codex.connect() as rpc:
+            queue = await rpc.call("thread/queue/list", threadId=thread_id)
+            assert isinstance(queue, dict)
+            (pending,) = queue["data"]
+            assert pending["clientUserMessageId"] == delivery.id
+    (request,) = local_model
+    for message in (request, json.dumps(pending).encode()):
+        assert b"flume-question" in message and b"flume-answer" in message
+        assert f"http://127.0.0.1:21728/#{turn.session_id}".encode() in message
+        assert b"private-note" not in message
+
+
+async def test_silent_context_survives_reconnect_and_queue_consumes_once(local_model: list[bytes]) -> None:
+    codex = Codex()
+    async with asyncio.timeout(60):
+        async with codex.connect() as rpc:
+            thread = await rpc.create("Flume QA", None)
+            await rpc.call("thread/name/set", threadId=thread.id, name=thread.title)
+            await rpc.inject(thread.id, "first-reference")
+            assert not await rpc.history(thread.id)
+            assert not local_model
+        async with codex.connect() as rpc:
+            await rpc.call("thread/resume", threadId=thread.id, excludeTurns=True)
+            await rpc.inject(thread.id, "second-reference")
+            assert not await rpc.history(thread.id)
+            assert not local_model
+            key = str(uuid4())
+            await rpc.enqueue(thread.id, key, "synthesize-once")
+            while True:
+                turns = await rpc.history(thread.id)
+                if turns and turns[-1].status != "running":
+                    break
+                await asyncio.sleep(0.1)
+            assert not await rpc.queued(thread.id)
+        async with codex.connect() as rpc:
+            (saved,) = await rpc.history(thread.id)
+            assert saved.client_id == key and saved.status == "completed"
+            assert saved.answer == "Flume OK" and saved.question == "synthesize-once"
+            assert not await rpc.history(thread.id, after=saved.id)
+        (call,) = local_model
+        for token in [b"first-reference", b"second-reference", b"synthesize-once"]:
+            assert call.count(token) == 1
+
+
+async def test_discussion_two_way_native_history_while_reviewers_run(local_model: list[bytes], tmp_path: Path) -> None:
+    from server.desk.app import build_app
+    from tests.desk_server import peers
+    from tests.test_desk import discussion, wait_topic
+
+    codex = Codex()
+    app = build_app(peers(), {}, tmp_path / "topics.sqlite3", codex)
+    async with (
+        asyncio.timeout(65),
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1:2028/api/",
+            headers={"X-Flume-Client": "1"},
+        ) as client,
+    ):
+        topic = await discussion(client, "sleep")
+        path = f"topics/{topic.info.id}/posts"
+        started = await wait_topic(client, topic, lambda t: t.rounds[0].brief == "injected")
+        assert started.info.thread and not local_model
+        tid = started.info.thread.id
+        # A different Codex process writes a normal user turn while the topic is collecting.
+        async with codex.connect() as desktop:
+            await desktop.call("thread/resume", threadId=tid, excludeTurns=True)
+            answer = await desktop.call(
+                "turn/start",
+                threadId=tid,
+                clientUserMessageId=uid(),
+                input=[{"type": "text", "text": "native-interjection"}],
+            )
+            assert isinstance(answer, dict)
+            await desktop.finish(tid, answer["turn"]["id"])
+            mirrored = await wait_topic(
+                client, topic, lambda t: len(t.dialogue) == 1 and t.dialogue[0].status == "completed"
+            )
+            assert mirrored.dialogue[0].question == "native-interjection" and mirrored.dialogue[0].answer == "Flume OK"
+            assert len(local_model) == 1 and mirrored.info.state == "collecting"
+            web = {"to": "codex", "id": uid(), "question": "web-interjection", "epoch": 1}
+            for _ in range(2):
+                assert (await client.post(path, json=web)).status_code == 202
+            queued = await wait_topic(
+                client, topic, lambda t: bool(t.rounds[0].posts[-1].dispatch and t.rounds[0].posts[-1].dispatch.receipt)
+            )
+            assert not queued.info.error
+            # Leave the active writer in charge of draining the Web entry.
+            await wait_topic(client, topic, lambda t: len(t.dialogue) == 2 and t.dialogue[-1].status == "completed")
+            assert len(local_model) == 2 and b"web-interjection" in local_model[-1]
+            revision = {"to": "all", "id": uid(), "question": "final-brief", "epoch": 1}
+            assert (await client.post(path, json=revision)).status_code == 202
+            blocked = await wait_topic(
+                client,
+                topic,
+                lambda t: t.waiting is not None and all(r.status == "completed" for r in t.rounds[-1].posts[0].replies),
+            )
+            assert not blocked.info.error and len(local_model) == 2
+            assert all(r.sync == "pending" for r in blocked.rounds[-1].posts[0].replies)
+        done = await wait_topic(client, topic, lambda t: t.info.state == "completed")
+        assert done.info.thread == started.info.thread
+        assert len(local_model) == 3 and len(done.dialogue) == 3
+        assert done.rounds[-1].summary.turn_id == done.dialogue[-1].id
+        assert done.dialogue[-1].answer == "Flume OK" and b"final-brief" in local_model[-1]
+        assert all(reply.sync == "injected" for reply in done.rounds[-1].posts[0].replies)
+        async with codex.connect() as check:
+            assert not await check.queued(tid)
+            assert len(await check.history(tid)) == 3
+
+
+async def test_revision_interrupts_only_the_superseded_synthesis(
+    local_model: list[bytes], allow_reply: Event, tmp_path: Path
+) -> None:
+    from server.desk.app import build_app
+    from tests.desk_server import peers
+    from tests.test_desk import discussion, wait_topic
+
+    app = build_app(peers(), {}, tmp_path / "revision.sqlite3", Codex())
+    async with (
+        asyncio.timeout(55),
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://127.0.0.1:2028/api/",
+            headers={"X-Flume-Client": "1"},
+        ) as client,
+    ):
+        allow_reply.clear()
+        initial = await discussion(client, "first-version")
+        running = await wait_topic(client, initial, lambda t: bool(local_model) and t.info.state == "running")
+        revision = {"to": "all", "id": uid(), "question": "new-version", "epoch": 1}
+        assert (await client.post(f"topics/{initial.info.id}/posts", json=revision)).status_code == 202
+        stopped = await wait_topic(
+            client, initial, lambda t: t.dialogue[0].status == "interrupted" or bool(t.info.error)
+        )
+        assert not stopped.info.error and stopped.rounds[0].summary.status == "superseded"
+        allow_reply.set()
+        done = await wait_topic(client, initial, lambda t: t.info.state == "completed")
+        assert len(local_model) == 2 and b"new-version" in local_model[-1]
+        assert running.info.thread == done.info.thread
+        assert [turn.status for turn in done.dialogue] == ["interrupted", "completed"]
+        assert done.dialogue[-1].client_id == done.rounds[1].summary.id
+
+
+async def test_restart_recovers_pending_receipt_before_any_web_view(local_model: list[bytes], tmp_path: Path) -> None:
+    from server.desk.service import Desk
+    from tests.desk_server import peers
+
+    codex = Codex()
+    members = ["claude", "agy"]
+    async with codex.connect() as creator:
+        thread = await creator.create("recovery", None)
+        await creator.inject(thread.id, "recover-brief")
+        for name in members:
+            await creator.inject(thread.id, f"recover-{name}")
+    # The journal has the intent. The receiver has the queue item. The sender
+    # died before committing the receipt or submitting another RPC.
+    note = Note(id=uid(), question="recover-brief", to="all", epoch=1)
+    replies = [
+        Reply(agent=name, status="completed", sync="injected", text=f"recover-{name}", updated_at=now())
+        for name in members
+    ]
+    post = Post(request=note, replies=replies, created_at=now())
+    rnd = Round(posts=[post], brief="injected", summary=Dispatch(status="sending"))
+    info = TopicInfo(
+        id=uid(), members=members, origin=None, title=thread.title, thread=thread, binding="ready", updated_at=now()
+    )
+    database = tmp_path / "recovery.sqlite3"
+    store = Store(database)
+    try:
+        store.save_topic(Topic(info=info, rounds=[rnd]))
+    finally:
+        store.close()
+    async with codex.connect() as sender:
+        receipt = await sender.enqueue(thread.id, rnd.summary.id, "recover-once")
+        assert await sender.queued(thread.id) == {rnd.summary.id: receipt}
+        assert not local_model
+    desk = Desk(peers(), {}, Store(database), codex)
+    try:
+        topic = desk.discussions.room(info.id).topic
+        async with asyncio.timeout(30):
+            while topic.info.state != "completed":
+                assert not topic.info.error
+                await asyncio.sleep(0.1)
+        assert topic.rounds[0].summary.receipt == receipt
+        assert len(topic.dialogue) == 1 and topic.dialogue[0].client_id == rnd.summary.id
+        (request,) = local_model
+        assert request.count(b"recover-once") == 1
+        async with codex.connect() as reader:
+            assert not await reader.queued(thread.id)
+    finally:
+        await desk.close()

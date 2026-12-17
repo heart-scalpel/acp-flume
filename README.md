@@ -2,6 +2,79 @@
 
 Flume 用 LangChain 的 `create_agent` 编译 LangGraph 图，负责一轮对话里的模型调用、工具边界和最终回答。仓库自带 [Sluice wheel](vendor/)，提供 HTTP、SSE、取消、持久化和回放。也可以[只安装 Python 库](#作为-python-库使用)。
 
+## 在 Codex 和 Web 之间协作
+
+[本机工作台](http://127.0.0.1:2028/) 把 Codex 聊天、ACP 会话和每一轮回复的去向放在一起。可以从任意 Codex 聊天请 Claude 或 agy 评审一段选定的上下文，在 Web 追问，或把某一条回复送到其他聊天。它直接连接本机配置的 ACP 程序，用 SQLite 保存会话，无需启动 Sluice 网关、Docker 或调度模型。
+
+### 新机器快速启动
+
+在 macOS 或 Linux 上准备 Git、Make、OpenSSL、Python 3.12+、uv、Node.js 22.12+ 和 npm。在这台机器上安装并登录 Codex、Claude Code 和 Antigravity CLI，确保 `claude` 和 `agy` 在 PATH 中。Codex 需要支持 App Server 的静默注入和队列接口。
+
+```sh
+git clone git@github.com:heart-scalpel/acp-flume.git
+cd acp-flume
+make quickstart
+```
+
+打开 [实时讨论区](http://127.0.0.1:2028/#topic/new)，或在新 Codex 聊天中输入「用 $acp-flume 请 Claude 和 agy 一起评审这个方案」。以后运行 `make web` 即可。只想装好后从 Codex 按需启动，可以把最后一步换成 `make setup`。
+
+快速启动会检查 Codex 接口、安装 ACP 适配器、校验配置、构建 Web，并将仓库内的 [Codex 技能](skills/acp-flume/SKILL.md) 链接到 `~/.agents/skills/acp-flume`。请保留仓库目录，技能会从这里运行。已有的其他同名技能不会被覆盖。每台机器独立保存登录信息、配置和讨论历史。
+
+首次安装或仍在使用未修改的 echo 示例时，使用 [直连模板](examples/cli.yaml) 生成 `config.yaml`。已自定义的配置会保留。程序只在本机 `.env` 补充缺少的 CLI 路径。若未检测到正确版本，可在 `.env` 中指定 `FLUME_CODEX_PATH`、`FLUME_CLAUDE_PATH` 的绝对路径。只有部分助手时，按[本机 CLI](#使用本机-cli) 手动配置，再运行 `make install-skill` 和 `make web`。
+
+如果技能已经启动服务，`make web` 会复用它。前台运行时按 Ctrl+C 停止。后台服务写入 `.local/desk/server.log`，可以用 `lsof -nP -iTCP:2028 -sTCP:LISTEN` 查找进程，确认对应 `python -m server.desk` 后发送 SIGTERM。更改配置后需重启工作台。
+
+### 实时讨论
+
+在 [Web 新建讨论](http://127.0.0.1:2028/#topic/new)，选择两到六位助手，填写问题和共同简报。也可以在任意 Codex 聊天说「用 $acp-flume 请 Claude 和 agy 实时讨论刚才的方案，只发目标和约束」。每个议题立即绑定一个新 Codex 聊天，发起聊天可以继续使用。
+
+| 想做的事 | 操作与结果 |
+| --- | --- |
+| 看原文 | Web 实时显示各助手的回复。完整原文用 `thread/inject_items` 写入绑定聊天的模型上下文，不产生可见轮次，不唤醒 Codex |
+| 插话 | 在绑定聊天直接发言，或在 Web 选 Codex。绑定聊天的用户问题和最终回答同步到 Web，其他助手不会自动收到 |
+| 请 agy 回应 Claude 的一句话 | 选中这段文字，点「引用」核对内容，再选 agy 或在问题开头输入 `@agy `。只有 agy 收到这次提问和选取的材料 |
+| 更新要求并重评 | 选择「新一轮」写明完整新要求。未完成的旧评审停止，助手使用新会话，Codex 沿用绑定聊天 |
+
+每轮等所有已发出的评审完成或失败，至少有一份成功且原文同步完毕，才用 `thread/queue/add` 提交一次综合。失败或超时的助手记作缺席，全员失败时不触发综合。综合提交后的定向追问只追加原文。普通插话不会自动启动新一轮。Web 分别显示排队、执行与最终完成状态。
+
+工作台通过本机 Codex App Server 读写绑定聊天。桌面端持有写入权时，Web 仍可接受插话，静默写入和综合需等写入权释放，切换到其他聊天后会自动重试。建聊或写入回执丢失时，请先核对绑定聊天。工作台按请求编号核对已排队的任务，不会盲目重建聊天或重发结果未知的消息。
+
+### 单人会话
+
+在 Codex 里说「用 $acp-flume 请 Claude 比较刚才的两个方案，只发送目标、约束和已验证的事实。回来后告诉我你采纳哪些建议」。Codex 从当前对话提炼资料，工作台不拉取整段 Codex 聊天。Web 可以展开每一轮的「已附上下文」，也能单独编辑下一轮的背景。
+
+| 发起方式 | 默认去向 |
+| --- | --- |
+| Codex 中调用技能 | 直接将答案返回给发起聊天中的 Codex，由它接着答复。后台模式将答案排入发起聊天 |
+| Web 中继续 Codex 发起的会话 | 排入最初的发起聊天。可在发送前更改回传位置，切换页面不影响已提交的任务 |
+| Web 中独立新建会话 | 仅在 Web。可以选择已有 Codex 聊天，也可以为下一轮新建聊天 |
+| 点击单条回复下的「回传」 | 将该轮问题、完整回复、助手名和本机 ACP 会话链接发往指定聊天，无需重新调用助手。不会另附上下文字段，回复本身可能引用它 |
+
+回传通过 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的标准输入输出完成。已有聊天用 `thread/queue/add`，状态「已排队」表示 Codex 已确认入队，可能需要打开目标聊天才会处理。新聊天用 `thread/start` 和 `turn/start`，默认只读，优先沿用发起项目，缺少来源时使用 Flume 目录。「已发送」表示 Codex 接受了首轮，完成情况以目标聊天为准。点击回执可以直接打开对应聊天。如果连接中断，请先核对队列。系统会保留原答复，避免将同一条消息自动重发或改投。已有聊天的队列接口依赖 Codex 实验性 API，可用 `make verify-codex` 检查兼容性。
+
+### 技能命令
+
+从 Codex 的命令环境运行，`CODEX_THREAD_ID` 标识当前聊天。第一行是问题，其余行是选取的上下文。问题和背景各不超过 8,000 字，合计上限 15,000 字。
+
+```sh
+flume="$HOME/.agents/skills/acp-flume/scripts/flume"
+"$flume" ask agy --title '回传策略评审' <<'END'
+请指出最需要验证的一条故障路径。
+同一条回复可能在浏览器断线后再次提交。已经为每轮生成独立的请求编号。
+END
+"$flume" sessions
+```
+
+- `discuss claude agy --title 讨论标题` 使用相同的标准输入格式，提交后返回 Web 讨论链接和新聊天的绑定情况。可用 `sessions` 查看当前聊天关联的讨论。
+- `topic 讨论UUID` 查看本轮进度和答复。`post 讨论UUID --to agy` 定向追问，`--to codex` 向绑定聊天插话，`--to all` 发起新一轮。在绑定聊天中可以省略讨论 UUID。
+- `ask agy --session 会话UUID` 继续追问，`read 会话UUID` 默认只取最近一轮，可用 `--limit 3` 调整到最近几轮（最多 8 轮）。读取结果省略原始上下文字段。目标聊天只读回它收到的或自己提出的问答。每个聊天只列出它发起或成功接收过回传的会话。
+- `threads --search 关键词` 查找目标，给 `ask` 添加 `--target 聊天UUID` 或 `--target new` 指定去向。`deliver 会话UUID 轮次UUID 目标` 回传已完成的回复。
+- `--background` 提交后直接返回会话链接和轮次编号。`--request-id UUID` 可用于网络重试，同一编号不能改写问题或目标。
+
+工作台仅供可信的本机单用户使用。不要将端口暴露给局域网或反向代理。所选助手可能调用远端模型，请先移除凭据和无关材料。会话、问题、选定的上下文、最终回答和回执以明文保存在 Git 忽略的 `.local/desk/sessions.sqlite3`，未完成的流式片段不进入历史。活动会话复用原生 ACP 进程，空闲 10 分钟、进程回收或重启后，用本会话最近至多 8 轮成功问答的摘录恢复上下文，历史摘录上限 12,000 字。
+
+`make verify-web` 运行本地接口测试、前端类型检查、lint、构建和 Chrome 端到端测试，需要本机安装 Chrome。`make verify-codex` 在临时目录中用已安装的 Codex CLI 和本地测试模型核对建聊、静默注入、双向插话、写入权交接与单次综合。两者都不会向个人 Codex 聊天发送测试内容。
+
 ## 独立启动
 
 需要 Python 3.12+、uv、Make、OpenSSL 和带 Compose 的 Docker。首次启动会安装依赖并拉取 PostgreSQL 16 和 Redis 7 镜像。无需克隆其他仓库或填写模型密钥。
@@ -75,7 +148,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | `acp` | 在 `agents` 里另加 `name: acp` 后启用。模型选择一个已注册的 agent 并整理任务，直接返回子进程结果。缺少调用、未知 agent、超时或半截回复都会失败 |
 | 与 ACP agent 同名的路由 | 在 `agents` 里显式声明，例如 `name: agy`。将原始问题直接交给指定 CLI，跳过调度模型。保留名称为 `default`、`acp`、`insights` |
 
-模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。每次调用新建进程与会话，拒绝权限申请，不提供文件和终端接口。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
+模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。Sluice 路由和单次 CLI 调用每次新建进程与会话。所有入口都拒绝权限申请，不提供文件和终端接口。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
 
 运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。`acp` 和同名直连路由都需要 `max_tool_calls >= 1`。`acp` 还需要 `max_model_calls >= 2` 预留收尾预算，成功时只调用一次调度模型。
 

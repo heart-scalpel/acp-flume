@@ -11,3 +11,10 @@ dist/
 !.env.example
 /config.yaml
 .local/
+/web/node_modules/
+/web/src/contract.json
+/web/src/contract.d.ts
+/web/test-results/
+/web/playwright-report/
+/web/src/validate.cjs
+/web/src/validate.d.cts

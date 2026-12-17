@@ -10,7 +10,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import SecretStr, ValidationError
 
 from acp_flume import Harness, ToolFinished, ToolStarted
-from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool, list_models
+from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool, list_models, open_conversation
 from tests.models import Script, call, propose
 
 
@@ -206,3 +206,21 @@ async def test_cancel_and_timeout_reap_the_process(tmp_path: Path, cancel: bool)
             await task
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+async def test_conversation_reuses_session_and_preserves_caller_errors() -> None:
+    pieces: list[str] = []
+    async with open_conversation(agent()) as conversation:
+        first = await conversation.prompt("remember", on_text=pieces.append)
+        assert "".join(pieces) == first
+        with pytest.raises(ValueError, match="prompt length"):
+            await conversation.prompt(" ")
+        assert await conversation.prompt("recall") == first
+        assert "".join(pieces) == first
+        with pytest.raises(ToolException, match="Incomplete"):
+            await conversation.prompt("partial")
+        with pytest.raises(ToolException, match="interrupted"):
+            await conversation.prompt("retry")
+    with pytest.raises(ValueError, match="caller error"):
+        async with open_conversation(agent()):
+            raise ValueError("caller error")

@@ -1,0 +1,238 @@
+@media (max-width: 1024px) {
+  :root {
+    --sidebar: 238px;
+    --gutter: 26px;
+  }
+  .choice {
+    padding: 14px 12px;
+    gap: 7px;
+  }
+  .choice-icon {
+    width: 26px;
+  }
+  .choices {
+    gap: 9px;
+  }
+  .topbar {
+    padding: 0 15px;
+    gap: 10px;
+  }
+}
+@media (max-width: 760px) {
+  :root {
+    --gutter: 18px;
+    --bar: 56px;
+  }
+  .topbar {
+    padding: 0 10px;
+    gap: 7px;
+  }
+  .page-title {
+    margin-left: 4px;
+  }
+  .linked {
+    display: none;
+  }
+  .drawer {
+    width: min(310px, 86vw);
+    max-width: none;
+    max-height: none;
+    height: 100dvh;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .drawer .sidebar {
+    width: 100%;
+    height: 100%;
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+  .brand {
+    padding-right: 13px;
+  }
+  .side-tools {
+    padding-top: 8px;
+  }
+  kbd {
+    display: none;
+  }
+  .compose-area {
+    padding: 10px 0 max(12px, env(safe-area-inset-bottom));
+  }
+  .blank .compose-area {
+    padding: 30px 0 12vh;
+  }
+  .composer {
+    padding: 12px 9px 9px;
+    border-radius: 15px;
+  }
+  .composer textarea,
+  .context-field,
+  .search-box input {
+    font-size: 16px;
+  }
+  .composer textarea {
+    min-height: 55px;
+    max-height: 20dvh;
+  }
+  .blank textarea {
+    min-height: 90px;
+  }
+  .actions {
+    gap: 2px;
+    margin-top: 6px;
+  }
+  .actions .quiet {
+    padding-inline: 6px;
+    font-size: 13px;
+    gap: 5px;
+  }
+  .route-button {
+    flex-shrink: 1;
+    max-width: 46%;
+  }
+  .keys {
+    display: none;
+  }
+  .footnote {
+    padding-top: 9px;
+    justify-content: center;
+  }
+  button,
+  .small {
+    min-height: 44px;
+  }
+  .icon,
+  .submit {
+    width: 44px;
+  }
+  .context-chip .quiet,
+  .context-chip .icon {
+    min-height: 44px;
+  }
+  .context-chip .icon {
+    width: 44px;
+  }
+  .submit {
+    height: 44px;
+  }
+  .new,
+  .primary,
+  .secondary {
+    min-height: 44px;
+  }
+  .actions > .quiet:first-child {
+    flex: none;
+  }
+  .welcome h1 {
+    font-size: 24px;
+  }
+  .welcome p {
+    font-size: 13px;
+    margin: 7px 0 22px;
+  }
+  .flow {
+    width: 178px;
+    margin-bottom: 13px;
+  }
+  .transcript {
+    padding-block: 20px 4px;
+  }
+  .question {
+    max-width: 92%;
+    padding: 12px 15px;
+  }
+  .answer {
+    margin-top: 21px;
+  }
+  .exchange + .exchange {
+    margin-top: 24px;
+  }
+  dialog {
+    padding: 14px 16px 18px;
+    width: calc(100vw - 28px);
+    max-height: calc(100dvh - 24px);
+  }
+  .dialog-head {
+    margin-bottom: 4px;
+  }
+  .thread-list {
+    max-height: 25dvh;
+  }
+  .option {
+    min-height: 44px;
+  }
+}
+@media (max-width: 540px), (min-width: 761px) and (max-width: 838px) {
+  .choices {
+    margin-bottom: 14px;
+    gap: 8px;
+  }
+  .choice {
+    position: relative;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 5px;
+    padding: 12px 4px;
+    border-radius: 11px;
+  }
+  .choice-icon {
+    height: 26px;
+  }
+  .choice-text {
+    max-width: 100%;
+    gap: 3px;
+  }
+  .choice-text b {
+    font-size: 14px;
+  }
+  .radio-check {
+    position: absolute;
+    right: 7px;
+    top: 7px;
+    width: 13px;
+    height: 13px;
+  }
+  .topbar .quiet span {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  :root {
+    --gutter: 12px;
+  }
+  .route-button {
+    max-width: 40%;
+  }
+  .actions .quiet {
+    font-size: 12px;
+  }
+}
+@media (max-height: 640px) {
+  .blank .compose-area {
+    padding: 18px 0;
+  }
+  .flow {
+    display: none;
+  }
+  .welcome p {
+    margin-bottom: 15px;
+  }
+  .welcome h1 {
+    font-size: 21px;
+  }
+  .blank textarea {
+    min-height: 60px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
+  }
+}

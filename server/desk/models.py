@@ -1,0 +1,224 @@
+"""The local HTTP, SQLite and generated TypeScript contracts."""
+
+from typing import Annotated, Literal, Self
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from acp_flume.acp import AgentName
+
+DEFAULT_PORT = 2028
+READY: dict[str, str | int] = {"service": "acp-flume", "version": 1}
+
+type Id = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")]
+type Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"\S")]
+type Target = Literal["new"] | Id
+type Destination = Literal["inline", "web"] | Target
+type Status = Literal["running", "completed", "cancelled", "failed"]
+
+
+def session_url(port: int, session_id: str) -> str:
+    return f"http://127.0.0.1:{port}/#{session_id}"
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class Agent(Contract):
+    name: AgentName
+    mode: str | None
+    model: str | None
+
+
+class Thread(Contract):
+    id: Id
+    title: Title
+
+
+class Threads(Contract):
+    items: list[Thread]
+    cursor: str | None
+
+
+class Prompt(Contract):
+    id: Id
+    question: str = Field(min_length=1, max_length=8000, pattern=r"\S", repr=False)
+    context: str = Field(default="", max_length=8000, repr=False)
+    source_thread: Id | None = None
+
+    @model_validator(mode="after")
+    def valid_text(self) -> Self:
+        if "\x00" in self.question + self.context or len(self.question) + len(self.context) > 15_000:
+            raise ValueError("Invalid task or context")
+        return self
+
+
+class Ask(Prompt):
+    agent: AgentName
+    session_id: Id | None = None
+    title: Title | None = None
+    target: Destination | None = None
+
+    @model_validator(mode="after")
+    def valid_input(self) -> Self:
+        if self.title and self.session_id:
+            raise ValueError("Only new sessions accept a title")
+        if self.target == "inline" and not self.source_thread:
+            raise ValueError("An inline reply requires the originating Codex thread")
+        return self
+
+
+class Return(Contract):
+    id: Id
+    target: Target
+
+
+class Delivery(Return):
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    status: Literal["sending", "queued", "sent", "failed", "unknown"]
+    thread: Thread | None = None
+    error: str | None = None
+
+
+class Exchange(Contract):
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    session_id: Id
+    request: Ask
+    destination: Destination
+    created_at: int
+    status: Status
+    answer: str = Field(default="", max_length=128_000, repr=False)
+    error: str | None = None
+    received: bool = False
+    deliveries: list[Delivery] = Field(default_factory=list)
+
+
+class Summary(Contract):
+    id: Id
+    title: Title
+    agent: AgentName
+    origin: Id | None
+    updated_at: int
+    count: int
+    status: Status
+
+
+class Session(Contract):
+    info: Summary
+    turns: list[Exchange]
+
+
+class Failure(Contract):
+    code: str
+    message: str
+
+
+class Problem(Exception):
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.failure = Failure(code=code, message=message)
+
+
+def uid() -> str:
+    return str(uuid4())
+
+
+def topic_url(port: int, key: str) -> str:
+    return f"http://127.0.0.1:{port}/#topic/{key}"
+
+
+class OpenTopic(Prompt):
+    members: Annotated[list[AgentName], Field(min_length=2, max_length=6)]
+    title: Title | None = None
+
+    @model_validator(mode="after")
+    def distinct_members(self) -> Self:
+        if len(set(self.members)) != len(self.members) or {"all", "codex"}.intersection(self.members):
+            raise ValueError("Choose different ACP reviewers. Codex owns the synthesis.")
+        return self
+
+
+class Note(Prompt):
+    to: AgentName
+    epoch: int = Field(ge=1)
+
+
+class Record(Contract):
+    model_config = ConfigDict(frozen=False, validate_assignment=True, json_schema_serialization_defaults_required=True)
+
+
+type SyncState = Literal["pending", "injecting", "injected", "failed", "unknown", "skipped"]
+type DispatchState = Literal[
+    "collecting", "pending", "sending", "queued", "running", "completed", "failed", "unknown", "superseded", "empty"
+]
+
+
+class Dispatch(Record):
+    id: Id = Field(default_factory=uid)
+    status: DispatchState = "pending"
+    receipt: str | None = None
+    turn_id: str | None = None
+    error: str | None = None
+
+
+class Reply(Record):
+    id: Id = Field(default_factory=uid)
+    agent: AgentName
+    status: Literal["waiting", "running", "completed", "failed", "cancelled"] = "waiting"
+    sync: SyncState = "pending"
+    text: str = Field(default="", max_length=128_000, repr=False)
+    error: str | None = None
+    updated_at: int
+
+
+class Post(Record):
+    request: Note
+    created_at: int
+    replies: list[Reply]
+    dispatch: Dispatch | None = None
+
+
+class Round(Record):
+    posts: list[Post]
+    brief: SyncState = "pending"
+    summary: Dispatch = Field(default_factory=lambda: Dispatch(status="collecting"))
+
+
+class ChatTurn(Contract):
+    id: str
+    client_id: str | None
+    question: str = Field(repr=False)
+    answer: str = Field(repr=False)
+    status: Literal["running", "completed", "failed", "interrupted"]
+    created_at: int
+    completed_at: int | None
+
+
+class TopicInfo(Record):
+    id: Id
+    title: Title
+    members: list[AgentName]
+    origin: Id | None
+    thread: Thread | None = None
+    binding: Literal["pending", "creating", "ready", "failed", "unknown"] = "pending"
+    state: DispatchState = "collecting"
+    updated_at: int
+    error: str | None = None
+
+
+class Topic(Record):
+    info: TopicInfo
+    rounds: list[Round]
+    dialogue: list[ChatTurn] = Field(default_factory=list)
+    sync_error: str | None = None
+    waiting: str | None = None
+
+
+class Workspace(Contract):
+    agents: list[Agent]
+    sessions: list[Summary]
+    topics: list[TopicInfo]

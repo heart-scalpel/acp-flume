@@ -63,59 +63,65 @@ def main() -> None:
     mode, model, effort = "", "base", "low"
     config = selectors(mode, model, effort, effort_id)
     send(id=session["id"], result={"sessionId": "test", "configOptions": config})
+    last = ""
     for line in sys.stdin:
         request = json.loads(line)
-        if request["method"] != "session/set_config_option":
-            break
-        params = request["params"]
-        assert params["sessionId"] == "test"
-        key, value = params["configId"], params["value"]
-        if key == "mode":
-            mode = "read-only"
-        elif key == "model":
-            if value != "ignored":
-                model, effort = value, "low"
-            if value == "reset":
-                mode = "auto"
-        else:
-            assert key == effort_id
-            effort = value
-        send(id=request["id"], result={"configOptions": selectors(mode, model, effort, effort_id)})
-    else:
-        return
-    assert request["method"] == "session/prompt" and request["params"]["sessionId"] == "test"
-    if marker and (mode or effort_id):
-        Path(marker).write_text("prompt received")
-    task = request["params"]["prompt"][0]["text"]
-    if task == "settings":
-        task = f"{mode}/{model}/{effort}"
-    send(method="auth/status_update", params={"state": "authenticated"})
-    send(method="quota/status_update", params={"details": "private account"})
-    if task == "sleep":
-        time.sleep(60)
-    if task == "exit":
-        sys.exit(3)
-    if task == "rejected":
-        send(id=request["id"], error={"code": -32603, "message": "sensitive diagnostic"})
-        return
-    send(
-        id=100,
-        method="session/request_permission",
-        params={
-            "sessionId": "test",
-            "toolCall": {"toolCallId": "x"},
-            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
-        },
-    )
-    assert json.loads(input())["result"]["outcome"] == {"outcome": "cancelled"}
-    update("private reasoning", kind="agent_thought_chunk")
-    update("another session", session="other")
-    if task == "malformed":
-        send(method="session/update", params={"sessionId": "test", "update": {"content": "sensitive diagnostic"}})
-    if task != "empty":
-        update("x" * 128_001 if task == "large" else task)
-        update("|" + os.getcwd())
-    send(id=request["id"], result={"stopReason": "max_tokens" if task == "partial" else "end_turn"})
+        if request["method"] == "session/set_config_option":
+            params = request["params"]
+            assert params["sessionId"] == "test"
+            key, value = params["configId"], params["value"]
+            if key == "mode":
+                mode = "read-only"
+            elif key == "model":
+                if value != "ignored":
+                    model, effort = value, "low"
+                if value == "reset":
+                    mode = "auto"
+            else:
+                assert key == effort_id
+                effort = value
+            send(id=request["id"], result={"configOptions": selectors(mode, model, effort, effort_id)})
+            continue
+        assert request["method"] == "session/prompt" and request["params"]["sessionId"] == "test"
+        if marker and (mode or effort_id):
+            Path(marker).write_text("prompt received")
+        task = request["params"]["prompt"][0]["text"]
+        if task == "recall":
+            task = last
+        last = task
+        if task == "settings":
+            task = f"{mode}/{model}/{effort}"
+        send(method="auth/status_update", params={"state": "authenticated"})
+        send(method="quota/status_update", params={"details": "private account"})
+        if task == "live discussion":
+            update("正在整理意见")
+            time.sleep(2)
+        if task == "sleep":
+            update("working")
+            time.sleep(60)
+        if task == "exit":
+            sys.exit(3)
+        if task == "rejected":
+            send(id=request["id"], error={"code": -32603, "message": "sensitive diagnostic"})
+            return
+        send(
+            id=100,
+            method="session/request_permission",
+            params={
+                "sessionId": "test",
+                "toolCall": {"toolCallId": "x"},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+            },
+        )
+        assert json.loads(input())["result"]["outcome"] == {"outcome": "cancelled"}
+        update("private reasoning", kind="agent_thought_chunk")
+        update("another session", session="other")
+        if task == "malformed":
+            send(method="session/update", params={"sessionId": "test", "update": {"content": "sensitive diagnostic"}})
+        if task != "empty":
+            update("x" * 128_001 if task == "large" else task)
+            update("|" + os.getcwd())
+        send(id=request["id"], result={"stopReason": "max_tokens" if task == "partial" else "end_turn"})
 
 
 if __name__ == "__main__":
