@@ -54,7 +54,8 @@ async def test_live_clustering(settings: Settings, monkeypatch: pytest.MonkeyPat
         assert output["usage"]["model_calls"] == output["usage"]["tool_calls"] == 1
         assert output["stop_reason"] == "direct"
         replay = await client.get(f"/api/runs/{stored.json()['run_id']}/stream")
-        assert replay.status_code == 200 and replay.text == stream.text
+        # Long-running agents may emit transport heartbeats. Only events are persisted.
+        assert replay.status_code == 200 and replay.text == stream.text.replace(": heartbeat\n\n", "")
 
     summary = json.loads(output["content"])
     assert summary["project"] == workspace.project_id

@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.tools import ToolException
 from sluice import load_app_config
 from sluice.core.config import Settings
 
 from acp_flume import ModelError, Result, ToolFinished, ToolStarted, Turn
+from server.cli import invoke
 from server.config import Options
 from server.delegation import delegator
 from tests.models import Script, call, propose
@@ -31,9 +33,16 @@ extensions:
       args: [$ACP_PEER, 'literal argument']
       description: Test ACP delegation
       env: {EXPLICIT: $ACP_VALUE}
+      session_mode: read-only
       timeout_seconds: 5
 """)
     return Options.parse(load_app_config(config), settings)
+
+
+async def test_direct_cli_uses_the_same_registry_without_a_routing_model(options: Options) -> None:
+    assert (await invoke(options, "helper", "exact text")).startswith("exact text|")
+    with pytest.raises(ToolException, match="Unknown ACP agent"):
+        await invoke(options, "not-configured", "exact text")
 
 
 async def test_delegate_returns_only_complete_external_answer(options: Options) -> None:

@@ -36,6 +36,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | --- | --- |
 | 调模型、提示词和每轮预算 | [config.example.yaml](config.example.yaml) 的 `extensions` |
 | 注册 ACP 工具、跑完整的反馈聚类 | [可运行配置](examples/cluster.yaml) 和 [验证步骤](examples/README.md#通过-acp-聚类) |
+| 点名调用本机 Codex CLI 或 Claude Code | [双 CLI 配置](examples/cli.yaml) 和 [本机使用说明](#使用本机-codex-和-claude) |
 | 改路由名、并发或整轮超时 | 同一文件的 `agents`，对外路径用 `route`，默认等于 `name` |
 | 改 API、PostgreSQL 和 Redis 端口，填写密钥 | [.env.example](.env.example)，默认端口依次为 2027、15432、16379 |
 | 看启动时怎样创建模型、复用图、释放连接 | [server/app.py](server/app.py) 和 [server/config.py](server/config.py) |
@@ -75,6 +76,24 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。按现有图的收尾预算，专用路由需要 `max_model_calls >= 2` 和 `max_tool_calls >= 1`，成功时仅调用一次模型。
 
 在其他 Python 项目中用 `uv add '/path/to/acp-flume[acp]'` 安装可选依赖。从 `acp_flume.acp` 导入 `ACPAgent` 和 `build_invoke_acp_agent_tool`，把返回的工具放进现有 `Harness` 的 `tools` 即可。完整的直接返回装配见 [server/delegation.py](server/delegation.py)。
+
+### 使用本机 Codex 和 Claude
+
+先确认两份 CLI 已能在本机登录并运行。执行 `make config` 和 `make install-acp`。后者需要 Node.js 和 npm，只把 [Codex 适配器](https://github.com/agentclientprotocol/codex-acp) 和 [Claude 适配器](https://github.com/agentclientprotocol/claude-agent-acp) 安装到 Git 忽略的 `.local/acp`，复用已有 CLI。
+
+在 `.env` 里把 `FLUME_CODEX_PATH` 和 `FLUME_CLAUDE_PATH` 分别设为两个 CLI 可执行文件的绝对路径。可先执行 `type -a codex claude` 定位，再用各自的绝对路径加 `--version` 确认。若保留当前配置，在终端运行 `export SLUICE_APP_CONFIG_PATH=examples/cli.yaml`。也可以直接使用该文件作为根目录 `config.yaml`。
+
+直接指定 agent 时，命令将原始提示词交给该 agent，无需启动调度模型、API、数据库或 Redis。
+
+```sh
+make doctor
+uv run --locked --env-file .env -m server.cli codex '只回复 CODEX_READY'
+uv run --locked --env-file .env -m server.cli claude '只回复 CLAUDE_READY'
+```
+
+走网关时，先启动本机工具调用模型（示例使用 `./examples/local-qwen`），再运行 `make dev`。在 `/api/runs/stream/acp` 的问题中点名 Codex 或 Claude，由调度模型选择 agent 并整理任务。需要确保目标或原文不变时请用上面的直接命令。
+
+示例为每次调用新建临时目录。通过 `session_mode` 让 Codex 进入 `read-only`、Claude 进入 `plan`，要求适配器在发送任务前确认模式。未配置该项的 agent 使用其默认模式。两种模式都不能替代操作系统沙箱。CLI 仍会使用本机账号和服务商配置，任务可能发送到远程模型，请勿传入未授权的数据。
 
 ### 连接已有 PostgreSQL 和 Redis
 

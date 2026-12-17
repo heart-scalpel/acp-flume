@@ -1,4 +1,4 @@
-.PHONY: help config install doctor dev demo start migrate stop verify typecheck lint build test
+.PHONY: help config install install-acp doctor dev demo start migrate stop verify typecheck lint build test
 
 RUN = uv run --locked --env-file .env
 API = $(RUN) uvicorn server.app:create_app --factory --host 127.0.0.1 --timeout-graceful-shutdown 15
@@ -7,6 +7,7 @@ COMPOSE = docker compose -f compose.yaml
 help:
 	@echo 'make config        生成缺少的 config.yaml 和 .env，保留已有内容'
 	@echo 'make install       安装锁定的开发环境和本地 Sluice'
+	@echo 'make install-acp   将 Codex 和 Claude 的可选适配器装入 .local/acp'
 	@echo 'make doctor        校验配置，不连接外部服务'
 	@echo 'make dev           启动本机 PostgreSQL、Redis，迁移并运行热重载 API'
 	@echo 'make demo          向本机 default 路由发送一个问题，查看 SSE 原文'
@@ -30,6 +31,11 @@ config.yaml:
 
 install:
 	uv sync --locked
+
+install-acp:
+	@mkdir -p .local/acp
+	npm install --prefix .local/acp --ignore-scripts --omit=optional --no-audit --no-fund --save-exact \
+		@agentclientprotocol/codex-acp@2.16.1 @agentclientprotocol/claude-agent-acp@0.118.1
 
 doctor: config
 	$(RUN) python -m server.check

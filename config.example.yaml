@@ -25,6 +25,7 @@ extensions:
   # 只注册可信程序。这里只把指定的密钥传给 cluster，参数均为字符串。
   # 开启后 default 可调用 invoke_acp_agent。若要求必须调用，再启用下方 acp 路由。
   # 完整聚类配置见 examples/cluster.yaml，耗时任务需同时调大上方 tool_timeout。
+  # 本机 Codex 和 Claude 的配置见 examples/cli.yaml，可用 session_mode 锁定启动模式。
   # acp_agents:
   #   cluster:
   #     command: ./examples/cluster-agent

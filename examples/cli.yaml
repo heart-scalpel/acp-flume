@@ -1,0 +1,43 @@
+# 本机 Codex CLI 和 Claude Code，经由 ACP 委派。安装适配器见 make install-acp。
+config_version: 1
+extensions:
+  model:
+    name: local
+    base_url: http://127.0.0.1:8000/v1
+    api_key: $FLUME_MODEL_API_KEY
+  system_prompt: |-
+    用户点名 Codex 或 Claude 时，用 invoke_acp_agent 将完整任务交给对应的 agent。
+    保留用户指定的输出格式。未点名时自行回答。
+  limits:
+    max_tool_calls: 1
+    tool_timeout: 615
+  acp_agents:
+    codex:
+      command: ./.local/acp/node_modules/.bin/codex-acp
+      description: Codex CLI，适合代码分析、审查和排查问题。用户指定 Codex 时选择 codex。
+      env:
+        CODEX_PATH: $FLUME_CODEX_PATH
+      session_mode: read-only
+      timeout_seconds: 600
+    claude:
+      command: ./.local/acp/node_modules/.bin/claude-agent-acp
+      description: Claude Code，适合分析、研究和制定方案。用户指定 Claude 时选择 claude。
+      env:
+        CLAUDE_CODE_EXECUTABLE: $FLUME_CLAUDE_PATH
+      session_mode: plan
+      timeout_seconds: 600
+
+default_agent: default
+agents:
+  - name: default
+    max_concurrency: 1
+    timeout_seconds: 900
+  - name: acp
+    max_concurrency: 1
+    timeout_seconds: 780
+database:
+  postgres_url: $FLUME_DATABASE_URL
+deployment:
+  mode: single_instance
+logging:
+  level: INFO
