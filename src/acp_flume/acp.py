@@ -6,20 +6,25 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Never
+from typing import Annotated
 
-from acp import (
-    PROTOCOL_VERSION,
-    Agent,
-    Client,
-    RequestError,
-    RequestPermissionResponse,
-    spawn_agent_process,
-    text_block,
-)
-from acp.schema import AgentMessageChunk, DeniedOutcome, TextContentBlock
+from acp import AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, RequestError, text_block
+from acp import schema as rpc
+from acp.connection import Connection
+from acp.stdio import spawn_stdio_connection
+from acp.utils import request_model
 from langchain_core.tools import BaseTool, ToolException, tool
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, TypeAdapter, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+)
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE = 128_000
@@ -34,6 +39,7 @@ class ACPAgent(BaseModel):
     description: str = Field(min_length=1, max_length=1000, pattern=r"\S")
     args: tuple[_Argument, ...] = Field(default=(), repr=False)
     env: dict[_EnvKey, SecretStr] = Field(default_factory=dict, repr=False)
+    session_mode: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^\S+$")
     timeout_seconds: float = Field(default=30, gt=0)
 
     @field_validator("command")
@@ -53,52 +59,63 @@ class ACPAgent(BaseModel):
         return env
 
 
-class _Invocation(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
-    agent: AgentName
-    prompt: str = Field(min_length=1, max_length=16_000, pattern=r"\S")
-
-
-class _Client(Client):
+class _Client:
     def __init__(self, limit: int) -> None:
         self.session_id: str | None = None
         self.chunks: list[str] = []
         self.size = 0
         self.limit = limit
+        self.invalid = False
 
-    def on_connect(self, conn: Agent) -> None:
-        self.agent = conn
+    async def handle(self, method: str, params: object, is_notification: bool) -> rpc.RequestPermissionResponse | None:
+        if not is_notification:
+            if method == CLIENT_METHODS["session_request_permission"]:
+                return rpc.RequestPermissionResponse(outcome=rpc.DeniedOutcome(outcome="cancelled"))
+            raise RequestError.method_not_found("Unsupported ACP client capability")
 
-    async def session_update(self, session_id: str, update: object, **kwargs: object) -> None:
-        if session_id != self.session_id or not isinstance(update, AgentMessageChunk):
-            return
-        if isinstance(update.content, TextContentBlock):
+        # Adapters also push account and quota updates. Only session messages belong to the tool result.
+        if method != CLIENT_METHODS["session_update"] or self.session_id is None:
+            return None
+        try:
+            notice = rpc.SessionNotification.model_validate(params)
+        except ValidationError:
+            # Never include the raw notification in the SDK's exception log.
+            self.invalid = True
+            return None
+        update = notice.update
+        if notice.session_id != self.session_id or not isinstance(update, rpc.AgentMessageChunk):
+            return None
+        if isinstance(update.content, rpc.TextContentBlock):
             text = update.content.text
             self.size += len(text)
             if text and self.size <= self.limit:
                 self.chunks.append(text)
+        return None
 
-    async def request_permission(self, *args: object, **kwargs: object) -> RequestPermissionResponse:
-        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-
-    async def _unsupported(self, *args: object, **kwargs: object) -> Never:
-        raise RequestError.method_not_found("Unsupported ACP client capability")
-
-    read_text_file = write_text_file = create_terminal = terminal_output = _unsupported
-    release_terminal = kill_terminal = wait_for_terminal_exit = _unsupported
-    create_elicitation = complete_elicitation = ext_method = ext_notification = _unsupported
-
-    async def run(self, cwd: str, prompt: str) -> str:
-        init = await self.agent.initialize(protocol_version=PROTOCOL_VERSION)
+    async def run(self, conn: Connection, cwd: str, prompt: str, mode: str | None) -> str:
+        hello = rpc.InitializeRequest(protocol_version=PROTOCOL_VERSION, client_capabilities=rpc.ClientCapabilities())
+        init = await request_model(conn, AGENT_METHODS["initialize"], hello, rpc.InitializeResponse)
         if init.protocol_version != PROTOCOL_VERSION:
             raise ToolException("Incompatible ACP protocol")
-        session = await self.agent.new_session(cwd=cwd)
+        new = rpc.NewSessionRequest(cwd=cwd, mcp_servers=[])
+        session = await request_model(conn, AGENT_METHODS["session_new"], new, rpc.NewSessionResponse)
         if not session.session_id.strip():
             raise ToolException("Missing ACP session ID")
+        if mode is not None:
+            # Require the peer to confirm the host's mode before it sees any task data.
+            change = rpc.SetSessionConfigOptionSelectRequest(
+                config_id="mode", session_id=session.session_id, value=mode
+            )
+            settings = await request_model(
+                conn, AGENT_METHODS["session_set_config_option"], change, rpc.SetSessionConfigOptionResponse
+            )
+            if [opt.current_value for opt in settings.config_options if opt.id == "mode"] != [mode]:
+                raise ToolException("ACP session mode was not confirmed")
         self.session_id = session.session_id
-        response = await self.agent.prompt(session_id=session.session_id, prompt=[text_block(prompt)])
+        task = rpc.PromptRequest(session_id=self.session_id, prompt=[text_block(prompt)])
+        response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
         result = "".join(self.chunks)
-        if response.stop_reason != "end_turn" or not result.strip() or self.size > self.limit:
+        if self.invalid or response.stop_reason != "end_turn" or not result.strip() or self.size > self.limit:
             raise ToolException("Incomplete ACP response")
         return result
 
@@ -106,13 +123,21 @@ class _Client(Client):
 async def _invoke(spec: ACPAgent, prompt: str, limit: int) -> str:
     client = _Client(limit)
     env = {key: value.get_secret_value() for key, value in spec.env.items()}
-    transport = {"stderr": asyncio.subprocess.DEVNULL, "limit": 1_048_576, "shutdown_timeout": 0.5}
     with TemporaryDirectory(prefix="flume-acp-") as cwd:
         async with (
             asyncio.timeout(spec.timeout_seconds),
-            spawn_agent_process(client, spec.command, *spec.args, cwd=cwd, env=env, transport_kwargs=transport),
+            spawn_stdio_connection(
+                client.handle,
+                spec.command,
+                *spec.args,
+                cwd=cwd,
+                env=env,
+                stderr=asyncio.subprocess.DEVNULL,
+                limit=1_048_576,
+                shutdown_timeout=0.5,
+            ) as (conn, _),
         ):
-            return await client.run(cwd, prompt)
+            return await client.run(conn, cwd, prompt, spec.session_mode)
 
 
 def build_invoke_acp_agent_tool(
@@ -126,8 +151,13 @@ def build_invoke_acp_agent_tool(
         raise ValueError("Expected a positive ACP response limit")
     choices = "\n".join(f"- {name}: {spec.description}" for name, spec in registry.items())
 
+    class Invocation(BaseModel):
+        model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+        agent: Annotated[AgentName, WithJsonSchema({"type": "string", "enum": list(registry)})]
+        prompt: str = Field(min_length=1, max_length=16_000, pattern=r"\S")
+
     @tool(
-        args_schema=_Invocation,
+        args_schema=Invocation,
         return_direct=return_direct,
         description=f"Delegate a self-contained task to a named agent.\n{choices}",
     )
@@ -135,6 +165,7 @@ def build_invoke_acp_agent_tool(
         spec = registry.get(agent)
         if spec is None:
             raise ToolException("Unknown ACP agent")
+        logger.info("Invoking ACP agent=%s", agent)
         try:
             return await _invoke(spec, prompt, min(max_chars, _MAX_RESPONSE))
         except TimeoutError:

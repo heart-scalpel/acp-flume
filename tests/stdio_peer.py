@@ -28,10 +28,21 @@ def main() -> None:
     send(id=init["id"], result={"protocolVersion": 1})
     session = json.loads(input())
     assert session["method"] == "session/new" and Path(session["params"]["cwd"]).samefile(Path.cwd())
+    send(method="_auth/status_update", params={"authStatus": "private account"})
     send(id=session["id"], result={"sessionId": "test"})
     request = json.loads(input())
+    if request["method"] == "session/set_config_option":
+        assert request["params"]["sessionId"] == "test" and request["params"]["configId"] == "mode"
+        mode = {"type": "select", "id": "mode", "name": "Mode", "currentValue": "read-only", "options": []}
+        send(id=request["id"], result={"configOptions": [mode]})
+        line = input()
+        if marker:
+            Path(marker).write_text("prompt received")
+        request = json.loads(line)
     assert request["method"] == "session/prompt" and request["params"]["sessionId"] == "test"
     task = request["params"]["prompt"][0]["text"]
+    send(method="auth/status_update", params={"state": "authenticated"})
+    send(method="quota/status_update", params={"details": "private account"})
     if task == "sleep":
         time.sleep(60)
     if task == "exit":
@@ -51,6 +62,8 @@ def main() -> None:
     assert json.loads(input())["result"]["outcome"] == {"outcome": "cancelled"}
     update("private reasoning", kind="agent_thought_chunk")
     update("another session", session="other")
+    if task == "malformed":
+        send(method="session/update", params={"sessionId": "test", "update": {"content": "sensitive diagnostic"}})
     if task != "empty":
         update("x" * 128_001 if task == "large" else task)
         update("|" + os.getcwd())

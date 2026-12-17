@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool, ToolException
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import SecretStr, ValidationError
 
 from acp_flume import Harness, ToolFinished, ToolStarted
@@ -13,7 +14,7 @@ from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool
 from tests.models import Script, call, propose
 
 
-def peer(*, marker: Path | None = None, timeout: float = 5) -> BaseTool:
+def peer(*, marker: Path | None = None, timeout: float = 5, mode: str | None = None) -> BaseTool:
     env = {"EXPLICIT": SecretStr("$literal")}
     if marker:
         env["PID_FILE"] = SecretStr(str(marker))
@@ -22,6 +23,7 @@ def peer(*, marker: Path | None = None, timeout: float = 5) -> BaseTool:
         args=(str(Path(__file__).with_name("stdio_peer.py").absolute()), "literal argument"),
         description="Work in a temporary directory",
         env=env,
+        session_mode=mode,
         timeout_seconds=timeout,
     )
     return build_invoke_acp_agent_tool({"worker": spec})
@@ -50,7 +52,23 @@ async def test_model_cannot_change_the_command_or_target(tmp_path: Path) -> None
     assert not await asyncio.to_thread(marker.exists)
 
 
-@pytest.mark.parametrize("task", ["exit", "partial", "empty", "large", "rejected"])
+async def test_mode_is_confirmed_before_prompt_and_account_notices_are_private(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    marker = tmp_path / "peer"
+    task = {"agent": "worker", "prompt": "go"}
+    with pytest.raises(ToolException):
+        await peer(marker=marker, mode="plan").ainvoke(task)
+    assert marker.read_text().isdigit()
+    answer = await peer(marker=marker, mode="read-only").ainvoke(task)
+    assert marker.read_text() == "prompt received" and answer.startswith("go|")
+    assert "private account" not in answer + caplog.text
+    assert "Unhandled error" not in caplog.text
+    with pytest.raises(ValidationError):
+        await peer().ainvoke({**task, "session_mode": "auto"})
+
+
+@pytest.mark.parametrize("task", ["exit", "partial", "empty", "large", "rejected", "malformed"])
 async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.LogCaptureFixture) -> None:
     model = Script(
         responses=[propose(call("invoke_acp_agent", "a", agent="worker", prompt=task)), AIMessage(content="x")]
@@ -73,6 +91,7 @@ async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.Lo
         {"env": {"TOKEN": "sensitive\0value"}},
         {"timeout_seconds": True},
         {"timeout_seconds": float("inf")},
+        {"session_mode": " "},
         {"auto_approve_permissions": True},
     ],
 )
@@ -86,6 +105,15 @@ def test_agent_names_in_the_prompt_must_be_callable() -> None:
     spec = ACPAgent(command=sys.executable, description="test")
     with pytest.raises(ValidationError):
         build_invoke_acp_agent_tool({"worker\nother": spec})
+
+
+def test_model_receives_the_exact_names_for_its_tool() -> None:
+    spec = ACPAgent(command=sys.executable, description="Analysis", session_mode="read-only")
+    tool = build_invoke_acp_agent_tool({"codex": spec, "claude": spec})
+    properties = convert_to_openai_tool(tool)["function"]["parameters"]["properties"]
+    assert properties["agent"]["enum"] == ["codex", "claude"]
+    assert set(properties) == {"agent", "prompt"}
+    assert "read-only" not in str(properties)
 
 
 @pytest.mark.parametrize("cancel", [True, False])
