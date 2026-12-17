@@ -105,6 +105,9 @@ export function useConnection() {
     stream.onopen = () => setOnline(true)
     stream.onerror = () => setOnline(false)
     stream.onmessage = refresh
+    stream.addEventListener("bridge", ({ data }) => {
+      if (data === "online" || data === "offline") setOnline(data === "online")
+    })
     stream.addEventListener("preview", ({ data }) => {
       if (!isId(data)) return
       void queries.invalidateQueries({ queryKey: ["preview", data] })

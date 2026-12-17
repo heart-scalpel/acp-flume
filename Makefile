@@ -10,9 +10,13 @@ help:
 	@echo 'make install       安装锁定的开发环境和本地 Sluice'
 	@echo 'make install-acp   将 Codex 和 Claude 的可选适配器装入 .local/acp'
 	@echo 'make quickstart    配置实时讨论、安装 Codex 技能并启动 Web，无需 Docker'
+	@echo 'make docker-up     构建并启动工作台、网关、PostgreSQL、Redis 和本机 CLI 连接'
+	@echo 'make docker-ps     检查 Compose 服务与本机连接程序'
+	@echo 'make docker-down   停止整套服务，保留三个数据卷'
 	@echo 'make setup         仅安装工作台和技能，首次调用技能时启动 Web'
 	@echo 'make web           在 127.0.0.1:2028 启动 ACP 会话工作台，无需 Docker'
 	@echo 'make install-skill 让所有本机 Codex 聊天都能使用 acp-flume 技能'
+	@echo 'make verify-compose 用独立 Compose 项目和离线模型实测回传、取消与重启'
 	@echo 'make verify-web    校验工作台、构建并运行 Chrome 端到端测试'
 	@echo 'make verify-codex  用本机 Codex CLI、临时账户目录和离线模型验证聊天回传'
 	@echo 'make doctor        校验配置，不连接外部服务'
@@ -96,12 +100,21 @@ verify-live:
 verify-cluster:
 	uv run --locked integration/run-sluice integration/live_cluster.py -s
 
-.PHONY: setup quickstart web web-build install-skill verify-web verify-codex
+.PHONY: setup quickstart web web-build install-skill link-skill prepare-cli verify-web verify-codex
+.PHONY: docker-up docker-down docker-ps verify-compose
 
-setup: .env
+docker-up: prepare-cli link-skill
+	$(RUN) python -m server.stack.manage up
+
+docker-down docker-ps: .env
+	$(RUN) python -m server.stack.manage $(@:docker-%=%)
+
+prepare-cli: .env
 	$(RUN) python -m server.desk.setup
 	$(MAKE) install-acp
 	$(MAKE) doctor
+
+setup: prepare-cli
 	$(MAKE) install-skill
 
 quickstart: setup
@@ -118,7 +131,9 @@ web-build: web/node_modules/.installed
 web: config web-build
 	$(RUN) python -m server.desk --port "$(DESK_PORT)" --reuse
 
-install-skill: config web-build
+install-skill: config web-build link-skill
+
+link-skill:
 	@set -eu; dir="$$HOME/.agents/skills"; target="$$dir/acp-flume"; src="$(CURDIR)/skills/acp-flume"; \
 		mkdir -p "$$dir"; \
 		if [ ! -e "$$target" ] && [ ! -L "$$target" ]; then ln -s "$$src" "$$target"; \
@@ -132,6 +147,9 @@ verify-web: web/node_modules/.installed
 	npm --prefix web run lint
 	npm --prefix web run build
 	env -u NO_COLOR npm --prefix web test
+
+verify-compose: config
+	$(RUN) pytest integration/desk_compose.py
 
 verify-codex: config
 	$(RUN) pytest integration/desk_codex.py

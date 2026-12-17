@@ -24,6 +24,32 @@ make quickstart
 
 如果技能已经启动服务，`make web` 会复用它。前台运行时按 Ctrl+C 停止。后台服务写入 `.local/desk/server.log`，可以用 `lsof -nP -iTCP:2028 -sTCP:LISTEN` 查找进程，确认对应 `python -m server.desk` 后发送 SIGTERM。更改配置后需重启工作台。
 
+### 用 Docker Compose 启动整套服务
+
+想把工作台和网关放进容器时，按上面准备好本机 CLI 和开发工具，再安装 Docker 和 [Compose 2.30 或更新版本](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/)。在仓库根目录用 `make docker-up` 替换 `make quickstart`。
+
+```sh
+make docker-up
+make docker-ps
+```
+
+一条命令会安装适配器和 Codex 技能，构建镜像，启动 [Compose 服务](compose.stack.yaml) 和本机连接程序。首次需要下载依赖。网关等数据库和缓存就绪后自动迁移专用 PostgreSQL。命令会等到两个 HTTP 接口与本机连接都就绪，再打印地址。
+
+| 组件 | 入口与用途 |
+| --- | --- |
+| `desk` | [实时讨论](http://127.0.0.1:2028/#topic/new) 和 [就绪检查](http://127.0.0.1:2028/api/ready)，SQLite 保存在 `workspace` 卷 |
+| `gateway` | [Sluice API](http://127.0.0.1:2027/docs) 和 [就绪检查](http://127.0.0.1:2027/ready)，沿用启用的 ACP 直连路由 |
+| `postgres`、`redis` | 网关的运行记录和流式消息，只连内部网络，不向宿主机发布端口 |
+| 本机 CLI 连接程序 | 复用本机 Codex、Claude Code、agy 的登录与桌面聊天，通过 [Compose exec](https://docs.docker.com/reference/cli/docker/compose/exec/) 的标准输入输出连接两个容器 |
+
+工作台和网关只[发布到本机回环地址](https://docs.docker.com/engine/network/port-publishing/)。默认工作台端口被其他服务占用时，首次启动会尝试 [21228](http://127.0.0.1:21228/#topic/new)，以启动输出为准。需要自定端口时运行 `make docker-up DESK_PORT=21228 UVICORN_PORT=21227`。已安装的技能自动使用本次启动的工作台。两个工作台并存时，访问旧记录可显式指定 `~/.agents/skills/acp-flume/scripts/flume --port 2028 sessions`。
+
+- Compose 模式使用 [ACP 直连模板](examples/cli.yaml) 和本机开发配置。网关路径示例为 `/api/runs/stream/claude`。需要自定义调度模型时可按下文单独启动网关。
+- 镜像不带本机 `.env`、`config.yaml`、登录目录和聊天记录。容器不挂载用户目录或 Docker 套接字。CLI 仍在本机以当前用户身份运行，参与讨论的助手可能调用远端模型。请只在可信的本机使用，保持回环端口绑定。
+- 容器的数据卷和原生工作台的 `.local/desk` 分开。请保留本机 `.env` 和 `.local/stack/bindings`，后者只记录这套工作台创建的 Codex 聊天编号。切换部署方式不会自动迁移历史。
+- 运行 `make docker-down` 停止容器和本机连接程序，保留三个数据卷。重启电脑或更新代码后运行 `make docker-up`。单独运行 `docker compose up` 使用的是开发环境的数据库配置。连接异常时检查 `make docker-ps`、`.local/stack/worker.log` 与 `docker compose -f compose.stack.yaml logs --tail=50 desk gateway`。已发出但缺少回执的操作请先核对目标聊天，连接恢复后不会自动重发。
+- `make verify-compose` 会另建临时 Compose 项目，用本机 Codex CLI、隔离的用户目录、离线模型和测试 ACP 进程验证取消、双向插话、静默写入、单次综合及重启恢复。结束时仅删除这次测试的资源。
+
 ### 实时讨论
 
 在 [Web 新建讨论](http://127.0.0.1:2028/#topic/new)，选择两到六位助手，填写问题和共同简报。也可以在任意 Codex 聊天说「用 $acp-flume 请 Claude 和 agy 实时讨论刚才的方案，只发目标和约束」。每个议题立即绑定一个新 Codex 聊天，发起聊天可以继续使用。

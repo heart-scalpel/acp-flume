@@ -1,0 +1,88 @@
+name: acp-flume-stack
+
+x-app: &app
+  image: ${FLUME_STACK_IMAGE:-acp-flume-stack:local}
+  pull_policy: never
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  env_file:
+    - path: ${FLUME_STACK_DIR:-.local/stack}/public.env
+      format: raw
+  stop_grace_period: 20s
+
+x-health: &health
+  interval: 5s
+  timeout: 3s
+  retries: 5
+  start_period: 45s
+  start_interval: 1s
+
+services:
+  desk:
+    <<: *app
+    ports: ["127.0.0.1:${DESK_PORT:-2028}:2028"]
+    networks: [workspace]
+    volumes: [workspace:/data]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:2028/api/ready', timeout=2)"]
+
+  gateway:
+    <<: *app
+    command: ["python", "-m", "server.stack.gateway"]
+    ports: ["127.0.0.1:${UVICORN_PORT:-2027}:2027"]
+    networks: [workspace, storage]
+    environment:
+      SLUICE_APP_NAME: acp-flume
+      SLUICE_ENVIRONMENT: development
+      SLUICE_PLATFORM_AUTH_MODE: disabled
+      SLUICE_NACOS_ENABLED: "false"
+      SLUICE_APP_CONFIG_PATH: /tmp/routes.yaml
+      SLUICE_STREAM_BRIDGE_REDIS_URL: redis://redis:6379/0
+      FLUME_POSTGRES_PASSWORD: ${FLUME_POSTGRES_PASSWORD:?Run make docker-up}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:2027/ready', timeout=2)"]
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: flume
+      POSTGRES_DB: flume
+      POSTGRES_PASSWORD: ${FLUME_POSTGRES_PASSWORD:?Run make docker-up}
+    volumes: [postgres:/var/lib/postgresql/data]
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "flume", "-d", "flume"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes: [redis:/data]
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+networks:
+  workspace:
+  storage: {internal: true}
+
+volumes:
+  workspace:
+  postgres:
+  redis:

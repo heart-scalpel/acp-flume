@@ -3,8 +3,8 @@
 import logging
 import re
 import sqlite3
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -51,7 +51,7 @@ async def local_only(request: Request, call_next: RequestResponseEndpoint) -> Re
     api = request.url.path.startswith("/api/")
     if (
         not request.client
-        or request.client.host not in ("127.0.0.1", "::1")
+        or (request.app.state.linked is None and request.client.host not in ("127.0.0.1", "::1"))
         or not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?", host)
         or (origin is not None and origin != f"http://{host}")
         or (api and request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"))
@@ -59,6 +59,13 @@ async def local_only(request: Request, call_next: RequestResponseEndpoint) -> Re
         return _failure(403, "not_local", "仅允许本机同源访问。")
     if api and request.url.path not in ("/api/ready", "/api/events") and request.headers.get("x-flume-client") != "1":
         return _failure(403, "missing_client", "请使用 Flume 客户端。")
+    linked = request.app.state.linked
+    if (
+        linked is not None
+        and (request.method == "POST" or request.url.path in ("/api/ready", "/api/threads"))
+        and not linked()
+    ):
+        return _failure(503, "bridge_offline", "本机连接程序未就绪，请运行 make docker-up。")
     if request.method == "POST":
         size = request.headers.get("content-length", "")
         if not size.isdigit() or len(size) > 6 or int(size) > 128_000:
@@ -76,18 +83,31 @@ async def local_only(request: Request, call_next: RequestResponseEndpoint) -> Re
 
 
 def build_app(options: Options, concurrency: dict[str, int], database: Path, codex: Codex) -> FastAPI:
+    @asynccontextmanager
+    async def local() -> AsyncIterator[Desk]:
+        desk = Desk.local(options, concurrency, Store(database), codex)
+        try:
+            yield desk
+        finally:
+            await desk.close()
+
+    return workspace_app(local)
+
+
+def workspace_app(
+    open_desk: Callable[[], AbstractAsyncContextManager[Desk]], *, linked: Callable[[], bool] | None = None
+) -> FastAPI:
     desk: Desk
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         nonlocal desk
-        desk = Desk(options, concurrency, Store(database), codex)
-        try:
+        async with open_desk() as desk:
             yield
-        finally:
-            await desk.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # A published container sees Docker's NAT address. Host and same-origin checks still apply.
+    app.state.linked = linked
     app.middleware("http")(local_only)
 
     @app.exception_handler(Problem)
@@ -114,7 +134,7 @@ def build_app(options: Options, concurrency: dict[str, int], database: Path, cod
 
     @app.get("/api/events")
     async def events() -> StreamingResponse:
-        return StreamingResponse(desk.events(), media_type="text/event-stream")
+        return StreamingResponse(desk.events(linked), media_type="text/event-stream")
 
     @app.get("/api/sessions/{session_id}")
     async def session(session_id: Id) -> Session:

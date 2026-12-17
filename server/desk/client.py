@@ -33,6 +33,7 @@ from .models import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+STACK_PORT = ROOT / ".local/stack/desk.port"
 
 
 def local_client(port: int) -> httpx.Client:
@@ -49,6 +50,10 @@ def ready(client: httpx.Client) -> bool:
         response = client.get("ready", timeout=2)
     except httpx.ConnectError:
         return False
+    if response.status_code == 503 and response.headers.get("content-type", "").startswith("application/json"):
+        detail = response.json()
+        if isinstance(detail, dict) and detail.get("code") == "bridge_offline":
+            raise RuntimeError("本机连接程序未就绪，请运行 make docker-up。")
     if response.status_code != 200 or response.json() != READY:
         raise RuntimeError("端口正在被其他服务使用。")
     return True
@@ -57,6 +62,8 @@ def ready(client: httpx.Client) -> bool:
 def _connect(client: httpx.Client, port: int) -> None:
     if ready(client):
         return
+    if STACK_PORT.exists() and STACK_PORT.read_text().strip() == str(port):
+        raise RuntimeError("Compose 工作台未就绪，请运行 make docker-up。")
     if not (ROOT / "web/dist/index.html").is_file():
         raise RuntimeError(f"请先在 {ROOT} 运行 make web-build。")
     log = ROOT / ".local/desk/server.log"
@@ -243,7 +250,9 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--port", type=int, default=STACK_PORT.read_text().strip() if STACK_PORT.exists() else DEFAULT_PORT
+    )
     actions = parser.add_subparsers(dest="action", required=True)
     ask = actions.add_parser("ask", help="stdin: first line is the question, following lines are selected context")
     ask.add_argument("agent")

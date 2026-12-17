@@ -10,7 +10,6 @@ from functools import partial
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
-from .codex import Rpc
 from .models import (
     Ask,
     Dispatch,
@@ -25,6 +24,7 @@ from .models import (
     TopicInfo,
     topic_url,
 )
+from .ports import Channel
 from .store import now
 
 if TYPE_CHECKING:
@@ -300,7 +300,7 @@ class Room:
             _exchange(p, r, key) for p, r in contributions(rnd) if r.agent == reply.agent and r.status == "completed"
         ][-8:][::-1]
         try:
-            result = await self.desk.pool.run(_exchange(post, reply, key), preview, history=history)
+            result = await self.desk.review(_exchange(post, reply, key), preview, history)
             if reply.status == "running" and rnd is self.topic.rounds[-1]:
                 reply.text = result
                 reply.status = "completed"
@@ -339,7 +339,7 @@ class Room:
             r.status not in ("waiting", "running") for _, r in contributions(rnd)
         )
 
-    async def _sync(self, rpc: Rpc, thread_id: str) -> bool:
+    async def _sync(self, rpc: Channel, thread_id: str) -> bool:
         topic = self.topic
         previous = topic.dialogue
         # Refresh the most recent page as a turn's items can arrive after its
@@ -470,7 +470,7 @@ class Room:
             self.topic.waiting = message
             self.desk.notify()
 
-    async def _resume(self, rpc: Rpc, thread_id: str) -> bool:
+    async def _resume(self, rpc: Channel, thread_id: str) -> bool:
         # The desktop can retain the writer after a turn has completed. A second
         # client may enqueue user input, but only the writer can inject history.
         delay = 1.0
@@ -496,7 +496,7 @@ class Room:
             delay = 1.0 if self.wake.is_set() else min(5.0, delay * 1.5)
         return False
 
-    async def _interject(self, rpc: Rpc, thread_id: str, rnd: Round) -> Dispatch | None:
+    async def _interject(self, rpc: Channel, thread_id: str, rnd: Round) -> Dispatch | None:
         for post in rnd.posts:
             if post.dispatch and post.dispatch.status == "pending":
                 note = post.request
@@ -510,7 +510,7 @@ class Room:
                 return post.dispatch
         return None
 
-    async def _write(self, rpc: Rpc) -> None:
+    async def _write(self, rpc: Channel) -> None:
         info = self.topic.info
         if not info.thread:
             info.binding = "creating"
@@ -519,7 +519,7 @@ class Room:
             info.thread = thread
             info.binding = "ready"
             self.save()
-            await rpc.call("thread/name/set", threadId=thread.id, name=thread.title)
+            await rpc.rename(thread)
         else:
             thread = info.thread
             try:
@@ -578,7 +578,7 @@ class Room:
         job.status = "sending"
         self.save()
 
-    async def _enqueue(self, rpc: Rpc, thread_id: str, job: Dispatch, text: str) -> None:
+    async def _enqueue(self, rpc: Channel, thread_id: str, job: Dispatch, text: str) -> None:
         self._claim(job)
         job.receipt = await rpc.enqueue(thread_id, job.id, text)
         # A revision can supersede the synthesis while the RPC is in flight.
@@ -586,7 +586,7 @@ class Room:
             job.status = "queued"
         self.save()
 
-    async def _follow(self, rpc: Rpc, thread_id: str, job: Dispatch) -> None:
+    async def _follow(self, rpc: Channel, thread_id: str, job: Dispatch) -> None:
         loop = asyncio.get_running_loop()
         check_queue_at = loop.time() + 1.5
         async with asyncio.timeout(360):
@@ -595,7 +595,7 @@ class Room:
                 if job.status == "superseded":
                     queue = await rpc.queued(thread_id)
                     if job.receipt and queue.get(job.id) == job.receipt:
-                        await rpc.call("thread/queue/delete", threadId=thread_id, queuedSubmissionId=job.receipt)
+                        await rpc.delete(thread_id, job.receipt)
                     else:
                         active = next(
                             (
@@ -606,7 +606,7 @@ class Room:
                             None,
                         )
                         if active:
-                            await rpc.call("turn/interrupt", threadId=thread_id, turnId=active.id)
+                            await rpc.interrupt(thread_id, active.id)
                     return
                 if job.status not in ("queued", "running"):
                     return

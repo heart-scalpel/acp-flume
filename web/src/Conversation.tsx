@@ -79,11 +79,13 @@ export type Draft = { question: string; context: string; route: Route; agent: st
 export function Conversation({
   session,
   agents,
+  offline,
   drafts,
   openSession,
 }: {
   session?: Session
   agents: Agent[]
+  offline: boolean
   drafts: Map<string, Draft>
   openSession: (key: string) => void
 }) {
@@ -135,7 +137,7 @@ export function Conversation({
       api.deliver(turn.request.id, { id: crypto.randomUUID(), target }),
     onSuccess: () => refresh(),
   })
-  const busy = running || submit.isPending
+  const busy = offline || running || submit.isPending
   const tooLong = question.length + context.length > 15000
   const canSubmit = Boolean(question.trim()) && !tooLong && !busy && !disabled
   const error = submit.error ?? cancel.error ?? transfer.error
@@ -250,7 +252,7 @@ export function Conversation({
             <button
               type="button"
               className="quiet route-button"
-              disabled={submit.isPending}
+              disabled={offline || submit.isPending}
               aria-label={`回传位置，${route.title}`}
               title={`回传位置 · ${route.title}`}
               onClick={() => setDialog("route")}
@@ -266,7 +268,7 @@ export function Conversation({
                 aria-label="停止回复"
                 title="停止回复"
                 onClick={() => cancel.mutate(latest.request.id)}
-                disabled={cancel.isPending}
+                disabled={offline || cancel.isPending}
               >
                 <Square size={14} fill="currentColor" />
               </button>
@@ -317,7 +319,7 @@ export function Conversation({
           }}
         />
       )}
-      {dialog === "route" && (
+      {!offline && dialog === "route" && (
         <RouteDialog
           origin={info?.origin}
           current={route}
@@ -328,7 +330,7 @@ export function Conversation({
           }}
         />
       )}
-      {dialog && typeof dialog === "object" && (
+      {!offline && dialog && typeof dialog === "object" && (
         <RouteDialog
           exchange={dialog}
           origin={info?.origin}

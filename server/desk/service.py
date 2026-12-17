@@ -2,30 +2,35 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, Callable
 from typing import Literal
 
 from server.config import Options
 
-from .codex import Codex
-from .conversations import Conversations
+from .conversations import Conversations, prompt
 from .discussion import Discussions
 from .models import Agent, Ask, Delivery, Exchange, Problem, Return, Session, Thread, Workspace
+from .ports import Desktop, Reviewers
 from .store import Store
 
 logger = logging.getLogger(__name__)
 
 
 class Desk:
-    def __init__(self, options: Options, concurrency: dict[str, int], store: Store, codex: Codex) -> None:
-        self.store = store
-        self.codex = codex
-        self.pool = Conversations(options, concurrency, store)
-        self.agents = [
+    @classmethod
+    def local(cls, options: Options, concurrency: dict[str, int], store: Store, codex: Desktop) -> "Desk":
+        agents = [
             Agent(name=name, mode=spec.session_mode, model=spec.model)
             for name, spec in options.acp_agents.items()
             if options.limits.max_tool_calls
         ]
+        return cls(store, agents, Conversations(options, concurrency), codex)
+
+    def __init__(self, store: Store, agents: list[Agent], pool: Reviewers, codex: Desktop) -> None:
+        self.store = store
+        self.codex = codex
+        self.pool = pool
+        self.agents = agents
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.transfers: set[asyncio.Task[None]] = set()
         self.partial: dict[str, list[str]] = {}
@@ -57,12 +62,16 @@ class Desk:
         result.turns[-1] = self._preview(result.turns[-1])
         return result
 
-    async def events(self) -> AsyncIterator[str]:
+    async def events(self, linked: Callable[[], bool] | None = None) -> AsyncGenerator[str]:
         # Only durable changes invalidate history. Streaming never broadcasts answer text to other tabs.
+        online: bool | None = None
         revision = -1
         sizes: dict[str, int] = {}
         while True:
             changed = self.changed
+            if linked and (connected := linked()) != online:
+                online = connected
+                yield f"event: bridge\ndata: {'online' if online else 'offline'}\n\n"
             if revision != self.revision:
                 revision = self.revision
                 yield "data: update\n\n"
@@ -103,6 +112,11 @@ class Desk:
         self.notify()
         return turn
 
+    async def review(self, turn: Exchange, preview: Callable[[str], None], history: list[Exchange]) -> str:
+        return await self.pool.run(
+            turn.request.agent, turn.session_id, prompt(turn, []), prompt(turn, history), preview
+        )
+
     async def _run(self, turn: Exchange) -> None:
         key = turn.request.id
         chunks = self.partial[key] = []
@@ -112,7 +126,7 @@ class Desk:
             self.notify(preview=True)
 
         try:
-            answer = await self.pool.run(turn, preview)
+            answer = await self.review(turn, preview, self.store.recent(turn.session_id))
         except asyncio.CancelledError:
             self.save(turn.model_copy(update={"status": "cancelled"}))
             raise
@@ -203,7 +217,9 @@ class Desk:
         except (Exception, asyncio.CancelledError) as exc:
             logger.warning("Codex delivery=%s failure=%s", delivery.id, type(exc).__name__)
             if delivery.status == "sending":
-                uncertain = delivery.thread and not (isinstance(exc, Problem) and exc.failure.code == "codex_rejected")
+                rejected = isinstance(exc, Problem) and exc.failure.code == "codex_rejected"
+                lost = isinstance(exc, Problem) and exc.failure.code == "bridge_lost"
+                uncertain = lost or (delivery.thread is not None and not rejected)
                 status = "unknown" if uncertain else "failed"
                 reason = exc.failure.message if isinstance(exc, Problem) else "未确认回传，请核对目标聊天。"
                 update(delivery.model_copy(update={"status": status, "error": reason}))

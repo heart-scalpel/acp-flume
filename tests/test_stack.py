@@ -1,0 +1,141 @@
+"""Desktop bridge contracts, authorization, and uncertain delivery across a real socket disconnect."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from pydantic import TypeAdapter, ValidationError
+
+from server.desk.models import Agent, Ask, Problem, Return, Threads, uid
+from server.desk.service import Desk
+from server.desk.store import Store
+from server.stack import protocol as wire
+from server.stack.bridge import Bridge
+from server.stack.config import PublicConfig, Route
+from server.stack.desk import RemoteDesktop, RemoteReviewers
+from server.stack.worker import Worker
+from tests.codex_peer import ORIGIN, OTHER
+from tests.desk_server import local_codex, peers
+
+SPEC = PublicConfig(
+    port=21228,
+    default="claude",
+    routes=[Route(agent=Agent(name="claude", mode="plan", model=None), route="claude", timeout=30, concurrency=1)],
+)
+
+
+@pytest.fixture
+def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    return tmp_path
+
+
+@asynccontextmanager
+async def linked(local: Path, service: wire.Service = "desk") -> AsyncIterator[Bridge]:
+    worker = Worker(peers(), SPEC, local_codex(local), local, service)
+    bridge = Bridge(SPEC.hello(service))
+    async with asyncio.timeout(10), bridge.listen("sock"):
+        reader, writer = await asyncio.open_unix_connection("sock")
+        task = asyncio.create_task(worker.serve(reader, writer))
+        try:
+            await bridge.ready.wait()
+            yield bridge
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            await task
+
+
+def test_wire_rejects_commands_paths_and_extra_fields() -> None:
+    for payload in [
+        {"op": "exec", "command": "invalid"},
+        {"op": "history", "channel": uid(), "thread": "../foreign", "after": None},
+        {"op": "direct", "agent": "claude", "question": "test", "env": {}},
+        {"op": "inject", "channel": uid(), "thread": uid(), "text": "test", "role": "user"},
+    ]:
+        with pytest.raises(ValidationError):
+            wire.Call.model_validate({"action": payload})
+
+
+async def test_gateway_cannot_read_threads_or_dispatch_to_disabled_agents(local: Path) -> None:
+    async with linked(local, "gateway") as bridge:
+        with pytest.raises(Problem) as denied:
+            await bridge.call(wire.Search(query="", cursor=None), TypeAdapter(Threads))
+        assert denied.value.status == 403
+        with pytest.raises(Problem) as disabled:
+            await bridge.call(wire.Direct(agent="agy", question="test"), TypeAdapter(str))
+        assert disabled.value.status == 403
+        answer = await bridge.call(wire.Direct(agent="claude", question="allowed"), TypeAdapter(str))
+        assert answer.startswith("allowed|")
+
+
+async def test_discussion_requires_host_binding_and_reuses_one_native_session(local: Path) -> None:
+    async with linked(local) as bridge:
+        desktop = RemoteDesktop(bridge, SPEC.port)
+        async with desktop.connect() as channel:
+            with pytest.raises(Problem) as denied:
+                await channel.history(OTHER)
+            assert denied.value.status == 403
+            created = await channel.create("Docker", ORIGIN)
+            await channel.rename(created)
+        async with desktop.connect() as resumed:
+            assert await resumed.resume(created.id)
+            await resumed.inject(created.id, "quiet")
+            assert not await resumed.history(created.id)
+        pool = RemoteReviewers(bridge)
+        session = uid()
+        stream: list[str] = []
+        first = await pool.run("claude", session, "one", "with history", stream.append)
+        assert first == "".join(stream) and first.startswith("with history|")
+        assert first == await pool.run("claude", session, "recall", "different", stream.append)
+
+
+async def test_disconnect_after_dispatch_is_unknown_and_never_replayed(local: Path) -> None:
+    bridge = Bridge(SPEC.hello("desk"))
+    async with asyncio.timeout(10), bridge.listen("sock"):
+        desk = Desk(
+            Store(local / "state.db"), [SPEC.routes[0].agent], RemoteReviewers(bridge), RemoteDesktop(bridge, SPEC.port)
+        )
+        bridge.changed = desk.notify
+        events = desk.events(bridge.ready.is_set)
+        try:
+            assert "offline" in await anext(events)
+            assert "data: update" in await anext(events)
+            reader, writer = await asyncio.open_unix_connection("sock")
+            try:
+                writer.write(wire.encode(bridge.hello))
+                assert await reader.readline() == wire.encode(bridge.hello)
+                assert "online" in await anext(events)
+                ask = Ask(id=uid(), agent="claude", question="test", target="web")
+                turn = desk.store.start(ask)
+                desk.save(turn.model_copy(update={"status": "completed", "answer": "ok"}))
+                desk.transfer(ask.id, Return(id=uid(), target="new"))
+                assert isinstance(wire.Call.model_validate_json(await reader.readline()).action, wire.Deliver)
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            saved = await desk.result(ask.id, wait=True)
+            assert saved.deliveries[0].status == "unknown" and not bridge.ready.is_set()
+            assert not bridge.pending
+            with pytest.raises(Problem) as duplicate:
+                desk.transfer(ask.id, Return(id=uid(), target="new"))
+            assert duplicate.value.failure.code == "already_sent"
+            second, link = await asyncio.open_unix_connection("sock")
+            try:
+                link.write(wire.encode(bridge.hello))
+                assert await second.readline() == wire.encode(bridge.hello)
+                search = asyncio.create_task(desk.codex.list_threads("", None))
+                request = wire.Call.model_validate_json(await second.readline())
+                assert isinstance(request.action, wire.Search)
+                data = wire.Done(value=Threads(items=[], cursor=None))
+                link.write(wire.encode(wire.Reply(id=request.id, body=data)))
+                assert not (await search).items
+            finally:
+                link.close()
+                await link.wait_closed()
+        finally:
+            await events.aclose()
+            await desk.close()

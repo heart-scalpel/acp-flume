@@ -340,11 +340,13 @@ function Progress({ topic }: { topic: Topic }) {
 export function Discussion({
   topic,
   agents,
+  offline,
   drafts,
   openTopic,
 }: {
   topic?: Topic
   agents: Agent[]
+  offline: boolean
   drafts: Map<string, TopicDraft>
   openTopic: (key: string) => void
 }) {
@@ -395,7 +397,7 @@ export function Discussion({
   const tooLong = draft.question.length + draft.context.length > 15000
   const enough = draft.members.length >= 2 && draft.members.length <= 6
   const unresolved = topic && /^@[\w.-]+(?:\s|$)/.test(draft.question)
-  const ready = !send.isPending && draft.question.trim() && !tooLong && enough && !unresolved
+  const ready = !offline && !send.isPending && draft.question.trim() && !tooLong && enough && !unresolved
   const revise = Boolean(topic && draft.to === "all")
   const error =
     send.error?.message ??
@@ -463,7 +465,7 @@ export function Discussion({
               <button
                 type="button"
                 className="quiet"
-                disabled={sync.isPending}
+                disabled={offline || sync.isPending}
                 onClick={() => sync.mutate(key)}
               >
                 重新核对

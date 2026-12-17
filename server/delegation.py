@@ -1,6 +1,7 @@
 """Delegate once, either to a fixed ACP agent or through a routing model."""
 
 import asyncio
+from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse
@@ -14,7 +15,31 @@ from acp_flume.acp import build_invoke_acp_agent_tool
 from .config import Options
 
 
-class DirectAgent:
+class DirectStream(ABC):
+    """One invocation with identical Sluice events for local and bridged agents."""
+
+    tool_name: str
+
+    @abstractmethod
+    async def invoke(self, prompt: str) -> str: ...
+
+    async def astream(self, turn: Turn) -> AsyncGenerator[Event]:
+        if turn.allowed_tools is not None and self.tool_name not in turn.allowed_tools:
+            raise ModelError("Unavailable ACP tool")
+        call = ToolStarted(tool_call_id=turn.run_id, tool_name=self.tool_name)
+        yield call
+        try:
+            content = await self.invoke(turn.query)
+        except (TimeoutError, ToolException, ValueError):
+            yield ToolFinished(**call.model_dump(), success=False)
+            raise
+        yield ToolFinished(**call.model_dump(), success=True)
+        yield TextDelta(message_id=turn.run_id, delta=content)
+        usage = Run(turn, tool_calls=1).usage()
+        yield Result(message_id=turn.run_id, content=content, stop_reason="direct", usage=usage, cards=())
+
+
+class DirectAgent(DirectStream):
     """Bind the target at startup. Only the prompt comes from the caller."""
 
     def __init__(self, options: Options, name: str) -> None:
@@ -27,6 +52,7 @@ class DirectAgent:
         self.tool = build_invoke_acp_agent_tool(
             {name: options.acp_agents[name]}, max_chars=options.limits.max_tool_chars
         )
+        self.tool_name = self.tool.name
 
     async def invoke(self, prompt: str) -> str:
         async with asyncio.timeout(self.timeout):
@@ -34,21 +60,6 @@ class DirectAgent:
         if not isinstance(result, str):
             raise ToolException("Expected a text reply")
         return result
-
-    async def astream(self, turn: Turn) -> AsyncGenerator[Event]:
-        if turn.allowed_tools is not None and self.tool.name not in turn.allowed_tools:
-            raise ModelError("Unavailable ACP tool")
-        call = ToolStarted(tool_call_id=turn.run_id, tool_name=self.tool.name)
-        yield call
-        try:
-            content = await self.invoke(turn.query)
-        except (TimeoutError, ToolException, ValueError):
-            yield ToolFinished(**call.model_dump(), success=False)
-            raise
-        yield ToolFinished(**call.model_dump(), success=True)
-        yield TextDelta(message_id=turn.run_id, delta=content)
-        usage = Run(turn, tool_calls=1).usage()
-        yield Result(message_id=turn.run_id, content=content, stop_reason="direct", usage=usage, cards=())
 
 
 class _RequireDelegation(AgentMiddleware[AgentState, Run]):

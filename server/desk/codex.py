@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .models import DEFAULT_PORT, ChatTurn, Delivery, Exchange, Id, Problem, Thread, Threads, session_url
+from .ports import Recorder
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +209,15 @@ class Rpc:
         )
         return Thread(id=started.thread.id, title=title[:100])
 
+    async def rename(self, thread: Thread) -> None:
+        await self.call("thread/name/set", threadId=thread.id, name=thread.title)
+
+    async def delete(self, thread_id: str, receipt: str) -> None:
+        await self.call("thread/queue/delete", threadId=thread_id, queuedSubmissionId=receipt)
+
+    async def interrupt(self, thread_id: str, turn_id: str) -> None:
+        await self.call("turn/interrupt", threadId=thread_id, turnId=turn_id)
+
     async def inject(self, thread_id: str, text: str) -> None:
         item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}
         await self.call("thread/inject_items", threadId=thread_id, items=[item])
@@ -325,6 +335,9 @@ class Codex:
                 self.executable,
                 "app-server",
                 "--stdio",
+                # Let the workspace close stdin and reap the server during shutdown. A
+                # terminal-wide signal must not kill the writer mid-acknowledgement.
+                start_new_session=True,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -394,7 +407,7 @@ class Codex:
         self,
         turn: Exchange,
         delivery: Delivery,
-        record: Callable[[Thread, Literal["sending", "queued", "sent"]], None],
+        record: Recorder,
         *,
         origin: str | None = None,
     ) -> None:
@@ -404,7 +417,7 @@ class Codex:
                 title = f"ACP · {turn.request.agent} · {' '.join(turn.request.question.split())[:50]}"
                 thread = await rpc.create(title, origin)
                 record(thread, "sending")
-                await rpc.call("thread/name/set", threadId=thread.id, name=thread.title)
+                await rpc.rename(thread)
             else:
                 thread = (await rpc.find(delivery.target)).public()
                 record(thread, "sending")

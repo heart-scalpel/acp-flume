@@ -1,0 +1,162 @@
+"""Opt-in Compose smoke test using isolated volumes, real Codex, a local model and stdio ACP peers."""
+
+import asyncio
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+from integration.conftest import HEADERS
+from server.desk.codex import Codex
+from server.desk.models import Exchange, Topic, uid
+from server.stack.manage import _wait
+from tests.test_desk import discussion, wait_topic
+
+pytest_plugins = ["integration.desk_codex"]
+ROOT = Path(__file__).resolve().parents[1]
+DOCKER_CONFIG = os.environ.get("DOCKER_CONFIG", str(Path.home() / ".docker"))
+
+
+def _ports() -> tuple[int, int]:
+    with socket.socket() as a, socket.socket() as b:
+        a.bind(("127.0.0.1", 0))
+        b.bind(("127.0.0.1", 0))
+        return a.getsockname()[1], b.getsockname()[1]
+
+
+@pytest.fixture
+def stack(tmp_path: Path, local_model: list[bytes]) -> Iterator[tuple[int, int, dict[str, str]]]:
+    assert not local_model and os.environ["CODEX_HOME"] == str(tmp_path)
+    port, api = _ports()
+    name = "flume-test-" + secrets.token_hex(6)
+    config = tmp_path / "routes.yaml"
+    peer = {
+        "command": sys.executable,
+        "args": [str(ROOT / "tests/stdio_peer.py"), "literal argument"],
+        "description": "Local test peer",
+        "timeout_seconds": 30,
+        "env": {"EXPLICIT": "$TEST_LITERAL"},
+    }
+    config.write_text(
+        json.dumps(
+            {
+                "default_agent": "claude",
+                "agents": [{"name": "claude"}, {"name": "agy"}],
+                "extensions": {"acp_agents": {"claude": peer, "agy": peer}},
+                "database": {"postgres_url": "$FLUME_DATABASE_URL"},
+            }
+        )
+    )
+    env = {
+        **os.environ,
+        "DOCKER_CONFIG": DOCKER_CONFIG,
+        "COMPOSE_PROJECT_NAME": name,
+        "FLUME_STACK_DIR": str(tmp_path / "stack"),
+        "FLUME_STACK_IMAGE": name + ":local",
+        "FLUME_POSTGRES_PASSWORD": secrets.token_hex(24),
+        "SLUICE_APP_CONFIG_PATH": str(config),
+        "TEST_LITERAL": "$literal",
+        "DESK_PORT": str(port),
+        "UVICORN_PORT": str(api),
+    }
+    manage = [sys.executable, "-m", "server.stack.manage"]
+    compose = ["docker", "compose", "-p", name, "-f", "compose.stack.yaml"]
+    try:
+        subprocess.run([*manage, "up"], env=env, cwd=ROOT, check=True, timeout=300)
+        assert (tmp_path / "stack/desk.port").read_text() == str(port)
+        assert "$literal" not in (tmp_path / "stack/public.env").read_text()
+        yield port, api, env
+    finally:
+        subprocess.run([*manage, "down"], env=env, cwd=ROOT, check=True, timeout=90)
+        subprocess.run([*compose, "down", "-v"], env=env, cwd=ROOT, check=True, timeout=90)
+        subprocess.run(["docker", "image", "rm", name + ":local"], env=env, check=False, timeout=30)
+
+
+async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_model: list[bytes]) -> None:
+    port, api, env = stack
+    async with (
+        httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}/api/", headers={"X-Flume-Client": "1"}, trust_env=False, timeout=30
+        ) as web,
+        httpx.AsyncClient(base_url=f"http://127.0.0.1:{api}", headers=HEADERS, trust_env=False, timeout=30) as gateway,
+    ):
+        for client, url in [(web, "workspace"), (gateway, "/ready")]:
+            assert (await client.get(url, headers={"Origin": "http://elsewhere.invalid"})).status_code == 403
+            assert (await client.get(url, headers={"Host": "elsewhere.invalid"})).status_code == 403
+        response = await gateway.post(
+            "/api/runs/stream/claude",
+            json={"platform_input": {"query": "gateway-ok"}, "business_input": {}},
+        )
+        assert response.status_code == 200 and "event: agent.finished" in response.text, response.text[:500]
+        row_url = response.headers["content-location"]
+        saved = (await gateway.get(row_url)).json()
+        assert saved["status"] == "success" and saved["output"]["content"].startswith("gateway-ok|")
+
+        key = uid()
+        turn = await web.post("turns", json={"id": key, "agent": "claude", "question": "sleep"})
+        assert turn.status_code == 202
+        async with asyncio.timeout(10):
+            while True:
+                preview = Exchange.model_validate_json((await web.get(f"turns/{key}")).content)
+                if preview.answer == "working":
+                    break
+                assert preview.status == "running"
+                await asyncio.sleep(0.1)
+        assert (await web.post(f"turns/{key}/cancel")).json()["status"] == "cancelled"
+
+        topic = await discussion(web, "sleep")
+        started = await wait_topic(web, topic, lambda t: t.rounds[0].brief == "injected")
+        assert started.info.thread and not local_model
+        tid = started.info.thread.id
+        async with Codex().connect() as desktop:
+            assert await desktop.resume(tid)
+            answer = await desktop.call(
+                "turn/start",
+                threadId=tid,
+                clientUserMessageId=uid(),
+                input=[{"type": "text", "text": "desktop-question"}],
+            )
+            assert isinstance(answer, dict)
+            await desktop.finish(tid, answer["turn"]["id"])
+            mirrored = await wait_topic(
+                web, topic, lambda t: len(t.dialogue) == 1 and t.dialogue[0].status == "completed"
+            )
+            assert mirrored.dialogue[0].question == "desktop-question" and len(local_model) == 1
+            posts = f"topics/{topic.info.id}/posts"
+            note = {"id": uid(), "to": "codex", "question": "web-question", "epoch": 1}
+            for _ in range(2):
+                assert (await web.post(posts, json=note)).status_code == 202
+            await wait_topic(web, topic, lambda t: len(t.dialogue) == 2 and t.dialogue[-1].status == "completed")
+            assert len(local_model) == 2 and b"web-question" in local_model[-1]
+            revision = {"id": uid(), "to": "all", "question": "final-brief", "epoch": 1}
+            assert (await web.post(posts, json=revision)).status_code == 202
+        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        assert done.info.thread == started.info.thread and len(done.dialogue) == len(local_model) == 3
+        final = done.rounds[-1]
+        assert len(final.posts[0].replies) == 2 and all(r.sync == "injected" for r in final.posts[0].replies)
+        assert final.summary.turn_id == done.dialogue[-1].id and done.dialogue[-1].answer == "Flume OK"
+        assert f"127.0.0.1:{port}/#topic/".encode() in local_model[-1]
+        for reply in final.posts[0].replies:
+            assert local_model[-1].count(reply.text.encode()) == 1
+
+        await asyncio.to_thread(
+            subprocess.run,
+            ["docker", "compose", "-f", "compose.stack.yaml", "restart", "desk", "gateway"],
+            env=env,
+            cwd=ROOT,
+            check=True,
+            timeout=90,
+        )
+        await asyncio.to_thread(_wait, port, api, None)
+        restored = Topic.model_validate_json((await web.get(f"topics/{topic.info.id}")).content)
+        assert restored.info.thread == done.info.thread and restored.dialogue == done.dialogue
+        assert Exchange.model_validate_json((await web.get(f"turns/{key}")).content).status == "cancelled"
+        assert (await gateway.get(row_url)).json()["output"] == saved["output"]
+        assert (await web.get("threads")).status_code == 200 and len(local_model) == 3

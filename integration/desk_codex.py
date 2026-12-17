@@ -308,7 +308,7 @@ async def test_restart_recovers_pending_receipt_before_any_web_view(local_model:
         receipt = await sender.enqueue(thread.id, rnd.summary.id, "recover-once")
         assert await sender.queued(thread.id) == {rnd.summary.id: receipt}
         assert not local_model
-    desk = Desk(peers(), {}, Store(database), codex)
+    desk = Desk.local(peers(), {}, Store(database), codex)
     try:
         topic = desk.discussions.room(info.id).topic
         async with asyncio.timeout(30):

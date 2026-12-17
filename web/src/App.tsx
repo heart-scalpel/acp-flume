@@ -366,6 +366,7 @@ export function App() {
             key={id}
             topic={topic}
             agents={agents}
+            offline={online === false}
             drafts={topicDrafts.current}
             openTopic={(value) => {
               if (currentId() === "topic/new") select(`topic/${value}`)
@@ -385,6 +386,7 @@ export function App() {
             key={id}
             session={session}
             agents={agents}
+            offline={online === false}
             drafts={drafts.current}
             openSession={(value) => {
               if (!currentId()) select(value)

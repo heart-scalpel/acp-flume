@@ -10,7 +10,6 @@ from acp_flume.acp import ACPConversation, open_conversation
 from server.config import Options
 
 from .models import Exchange
-from .store import Store
 
 
 def prompt(turn: Exchange, recent: list[Exchange]) -> str:
@@ -42,9 +41,8 @@ class _Live:
 
 
 class Conversations:
-    def __init__(self, options: Options, concurrency: dict[str, int], store: Store) -> None:
+    def __init__(self, options: Options, concurrency: dict[str, int]) -> None:
         self.options = options
-        self.store = store
         self.idle: OrderedDict[str, _Live] = OrderedDict()
         self.closing: set[asyncio.Task[None]] = set()
         self.slots = {name: asyncio.Semaphore(concurrency.get(name, 1)) for name in options.acp_agents}
@@ -63,25 +61,21 @@ class Conversations:
             self._expire(key)
         await asyncio.gather(*self.closing)
 
-    async def run(
-        self, turn: Exchange, on_text: Callable[[str], None], *, history: list[Exchange] | None = None
-    ) -> str:
-        name = turn.request.agent
-        spec = self.options.acp_agents[name]
+    async def run(self, agent: str, session: str, question: str, cold: str, on_text: Callable[[str], None]) -> str:
+        spec = self.options.acp_agents[agent]
         limits = self.options.limits
-        key = turn.session_id
-        async with asyncio.timeout(min(spec.timeout_seconds, limits.tool_timeout)), self.slots[name], self.capacity:
+        key = f"{agent}:{session}"
+        async with asyncio.timeout(min(spec.timeout_seconds, limits.tool_timeout)), self.slots[agent], self.capacity:
             live = self.idle.pop(key, None)
-            recent: list[Exchange] = []
             if live is None:
-                recent = self.store.recent(key) if history is None else history
+                question = cold
                 stack = AsyncExitStack()
                 conversation = await stack.enter_async_context(open_conversation(spec, max_chars=limits.max_tool_chars))
                 live = _Live(stack, conversation)
             elif live.expiry:
                 live.expiry.cancel()
             try:
-                answer = await live.conversation.prompt(prompt(turn, recent), on_text=on_text)
+                answer = await live.conversation.prompt(question, on_text=on_text)
             except BaseException:
                 await live.stack.aclose()
                 raise
