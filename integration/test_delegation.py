@@ -1,5 +1,6 @@
 """Check the delegation policy with a scripted model and a real ACP child."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from sluice.core.config import Settings
 
 from acp_flume import ModelError, Result, ToolFinished, ToolStarted, Turn
 from integration.conftest import gateway_client
+from server import cli
 from server.app import create_app
 from server.config import Options
 from server.delegation import DirectAgent, delegator
@@ -33,8 +35,10 @@ extensions:
       command: $ACP_PYTHON
       args: [$ACP_PEER, 'literal argument']
       description: Test ACP delegation
-      env: {EXPLICIT: $ACP_VALUE}
+      env: {EXPLICIT: $ACP_VALUE, EFFORT_ID: effort}
       session_mode: read-only
+      model: plus
+      reasoning_effort: high
       timeout_seconds: 5
 """)
     return settings.model_copy(update={"app_config_path": str(config)})
@@ -51,6 +55,20 @@ async def test_direct_cli_uses_the_same_registry_without_a_routing_model(options
         DirectAgent(options, "not-configured")
 
 
+def test_cli_previews_live_options_without_overriding_the_host(
+    service: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "get_settings", lambda: service)
+    monkeypatch.setattr(sys, "argv", ["cli", "helper", "--list-models", "--model", "base"])
+    cli.main()
+    choices = json.loads(capsys.readouterr().out)
+    assert choices["model"]["current"] == "base"
+    assert choices["reasoning_effort"]["options"] == {"low": "Low"}
+    monkeypatch.setattr(sys, "argv", ["cli", "helper", "settings"])
+    cli.main()
+    assert capsys.readouterr().out.startswith("read-only/plus/high|")
+
+
 async def test_fixed_route_preserves_query_and_ignores_payload_target(service: Settings) -> None:
     prompt = "  中文\nexact text  "
     async with gateway_client(create_app(service)) as client:
@@ -65,6 +83,14 @@ async def test_fixed_route_preserves_query_and_ignores_payload_target(service: S
         assert output["content"].startswith(prompt + "|")
         assert output["stop_reason"] == "direct"
         assert output["usage"]["model_calls"] == 0 and output["usage"]["tool_calls"] == 1
+        selected = await client.post(
+            "/api/runs/wait/direct",
+            json={
+                "platform_input": {"query": "settings"},
+                "business_input": {"model": "base", "reasoning_effort": "low"},
+            },
+        )
+        assert selected.json()["output"]["content"].startswith("read-only/plus/high|")
         failed = await client.post(
             "/api/runs/wait/direct", json={"platform_input": {"query": "partial"}, "business_input": {}}
         )
@@ -78,13 +104,13 @@ async def test_fixed_route_cannot_bypass_tool_allowlist(options: Options) -> Non
 
 
 async def test_delegate_returns_only_complete_external_answer(options: Options) -> None:
-    proposal = propose(call("invoke_acp_agent", "a", agent="helper", prompt="work"))
+    proposal = propose(call("invoke_acp_agent", "a", agent="helper", prompt="settings"))
     model = Script(responses=[proposal])
     events = [event async for event in delegator(model, options).astream("go")]
     assert isinstance(events[0], ToolStarted)
     assert isinstance(events[1], ToolFinished) and events[1].success
     result = events[-1]
-    assert isinstance(result, Result) and result.content.startswith("work|")
+    assert isinstance(result, Result) and result.content.startswith("read-only/plus/high|")
     assert result.stop_reason == "direct" and result.usage.tool_calls == result.usage.model_calls == 1
     assert model.bindings == [["invoke_acp_agent"]]
     assert "helper: Test ACP delegation" in model.prompts[0][0].text

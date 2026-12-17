@@ -16,6 +16,36 @@ def update(text: str, kind: str = "agent_message_chunk", session: str = "test") 
     send(method="session/update", params={"sessionId": session, "update": chunk})
 
 
+def selectors(mode: str, model: str, effort: str, effort_id: str) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    if mode:
+        items.append({"type": "select", "id": "mode", "name": "Mode", "currentValue": mode, "options": []})
+    if effort_id:
+        models = [{"value": key, "name": key.title()} for key in ("base", "plus", "reset", "ignored")]
+        items.append(
+            {
+                "type": "select",
+                "id": "model",
+                "name": "Model",
+                "currentValue": model,
+                "options": [{"group": "suite", "name": "Suite", "options": models}],
+                "_meta": {"private": "sensitive diagnostic"},
+            }
+        )
+        levels = ["low", "high"] if model == "plus" else ["low"]
+        items.append(
+            {
+                "type": "select",
+                "id": effort_id,
+                "name": "Effort",
+                "currentValue": effort,
+                "options": [{"value": key, "name": key.title()} for key in levels],
+                "category": "thought_level" if effort_id == "custom" else None,
+            }
+        )
+    return items
+
+
 def main() -> None:
     assert "FLUME_TEST_PRIVATE" not in os.environ
     assert sys.argv[1] == "literal argument"
@@ -29,18 +59,36 @@ def main() -> None:
     session = json.loads(input())
     assert session["method"] == "session/new" and Path(session["params"]["cwd"]).samefile(Path.cwd())
     send(method="_auth/status_update", params={"authStatus": "private account"})
-    send(id=session["id"], result={"sessionId": "test"})
-    request = json.loads(input())
-    if request["method"] == "session/set_config_option":
-        assert request["params"]["sessionId"] == "test" and request["params"]["configId"] == "mode"
-        mode = {"type": "select", "id": "mode", "name": "Mode", "currentValue": "read-only", "options": []}
-        send(id=request["id"], result={"configOptions": [mode]})
-        line = input()
-        if marker:
-            Path(marker).write_text("prompt received")
+    effort_id = os.getenv("EFFORT_ID", "")
+    mode, model, effort = "", "base", "low"
+    config = selectors(mode, model, effort, effort_id)
+    send(id=session["id"], result={"sessionId": "test", "configOptions": config})
+    for line in sys.stdin:
         request = json.loads(line)
+        if request["method"] != "session/set_config_option":
+            break
+        params = request["params"]
+        assert params["sessionId"] == "test"
+        key, value = params["configId"], params["value"]
+        if key == "mode":
+            mode = "read-only"
+        elif key == "model":
+            if value != "ignored":
+                model, effort = value, "low"
+            if value == "reset":
+                mode = "auto"
+        else:
+            assert key == effort_id
+            effort = value
+        send(id=request["id"], result={"configOptions": selectors(mode, model, effort, effort_id)})
+    else:
+        return
     assert request["method"] == "session/prompt" and request["params"]["sessionId"] == "test"
+    if marker and (mode or effort_id):
+        Path(marker).write_text("prompt received")
     task = request["params"]["prompt"][0]["text"]
+    if task == "settings":
+        task = f"{mode}/{model}/{effort}"
     send(method="auth/status_update", params={"state": "authenticated"})
     send(method="quota/status_update", params={"details": "private account"})
     if task == "sleep":

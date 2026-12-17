@@ -3,7 +3,8 @@
 import asyncio
 import logging
 import shutil
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
@@ -28,9 +29,13 @@ from pydantic import (
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE = 128_000
+# Each tuple starts with the ACP category, followed by IDs used when the category is omitted.
+_SELECTORS = {"model": ("model",), "reasoning_effort": ("thought_level", "reasoning_effort", "effort")}
 type AgentName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
 type _EnvKey = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")]
 type _Argument = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
+type _Selection = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
+type _Options = Sequence[rpc.SessionConfigOptionSelect | rpc.SessionConfigOptionBoolean]
 
 
 class ACPAgent(BaseModel):
@@ -40,6 +45,8 @@ class ACPAgent(BaseModel):
     args: tuple[_Argument, ...] = Field(default=(), repr=False)
     env: dict[_EnvKey, SecretStr] = Field(default_factory=dict, repr=False)
     session_mode: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^\S+$")
+    model: _Selection | None = None
+    reasoning_effort: _Selection | None = None
     timeout_seconds: float = Field(default=30, gt=0)
 
     @field_validator("command")
@@ -57,6 +64,63 @@ class ACPAgent(BaseModel):
         if any("\x00" in value.get_secret_value() for value in env.values()):
             raise ValueError("Invalid environment value")
         return env
+
+
+class ACPSelector(BaseModel):
+    """A single live selector. Keys in options are the values accepted by the agent."""
+
+    model_config = ConfigDict(strict=True, frozen=True, hide_input_in_errors=True)
+    id: _Selection
+    current: str
+    options: dict[_Selection, str]
+
+
+def _selector(options: _Options, key: str) -> ACPSelector | None:
+    ids = _SELECTORS[key]
+    matches = [o for o in options if o.category == ids[0] or (o.category is None and o.id in ids)]
+    if not matches:
+        return None
+    if len(matches) != 1 or not isinstance(matches[0], rpc.SessionConfigOptionSelect):
+        raise ToolException(f"Invalid ACP {key} selector")
+    option = matches[0]
+    if option.id == "mode":
+        raise ToolException("Conflicting ACP session option IDs")
+    choices: dict[str, str] = {}
+    for entry in option.options:
+        for item in entry.options if isinstance(entry, rpc.SessionConfigSelectGroup) else [entry]:
+            if item.value in choices:
+                raise ToolException(f"Duplicate ACP {key} option")
+            choices[item.value] = item.name
+    return ACPSelector(id=option.id, current=option.current_value, options=choices)
+
+
+async def _configure(conn: Connection, session: rpc.NewSessionResponse, spec: ACPAgent) -> _Options:
+    options: _Options = session.config_options or []
+    expected: dict[str, str] = {}
+    # The model can replace the effort selector. Use each complete response as the next snapshot.
+    for key, value in (("mode", spec.session_mode), ("model", spec.model), ("reasoning_effort", spec.reasoning_effort)):
+        if value is None:
+            continue
+        config_id = "mode"
+        if key != "mode":
+            selector = _selector(options, key)
+            if selector is None or value not in selector.options:
+                raise ToolException(f"Unavailable ACP {key}. Check --list-models for the selected model")
+            config_id = selector.id
+        if config_id in expected:
+            raise ToolException("Conflicting ACP session option IDs")
+        expected[config_id] = value
+        change = rpc.SetSessionConfigOptionSelectRequest(
+            config_id=config_id, session_id=session.session_id, value=value
+        )
+        result = await request_model(
+            conn, AGENT_METHODS["session_set_config_option"], change, rpc.SetSessionConfigOptionResponse
+        )
+        options = result.config_options
+        for field, selected in expected.items():
+            if [opt.current_value for opt in options if opt.id == field] != [selected]:
+                raise ToolException(f"ACP session settings were not confirmed after setting {key}")
+    return options
 
 
 class _Client:
@@ -92,7 +156,7 @@ class _Client:
                 self.chunks.append(text)
         return None
 
-    async def run(self, conn: Connection, cwd: str, prompt: str, mode: str | None) -> str:
+    async def start(self, conn: Connection, cwd: str, spec: ACPAgent) -> _Options:
         hello = rpc.InitializeRequest(protocol_version=PROTOCOL_VERSION, client_capabilities=rpc.ClientCapabilities())
         init = await request_model(conn, AGENT_METHODS["initialize"], hello, rpc.InitializeResponse)
         if init.protocol_version != PROTOCOL_VERSION:
@@ -101,17 +165,13 @@ class _Client:
         session = await request_model(conn, AGENT_METHODS["session_new"], new, rpc.NewSessionResponse)
         if not session.session_id.strip():
             raise ToolException("Missing ACP session ID")
-        if mode is not None:
-            # Require the peer to confirm the host's mode before it sees any task data.
-            change = rpc.SetSessionConfigOptionSelectRequest(
-                config_id="mode", session_id=session.session_id, value=mode
-            )
-            settings = await request_model(
-                conn, AGENT_METHODS["session_set_config_option"], change, rpc.SetSessionConfigOptionResponse
-            )
-            if [opt.current_value for opt in settings.config_options if opt.id == "mode"] != [mode]:
-                raise ToolException("ACP session mode was not confirmed")
+        options = await _configure(conn, session, spec)
         self.session_id = session.session_id
+        return options
+
+    async def prompt(self, conn: Connection, prompt: str) -> str:
+        if self.session_id is None:
+            raise ToolException("Missing ACP session ID")
         task = rpc.PromptRequest(session_id=self.session_id, prompt=[text_block(prompt)])
         response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
         result = "".join(self.chunks)
@@ -120,24 +180,43 @@ class _Client:
         return result
 
 
-async def _invoke(spec: ACPAgent, prompt: str, limit: int) -> str:
-    client = _Client(limit)
+@asynccontextmanager
+async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Connection, _Options]]:
     env = {key: value.get_secret_value() for key, value in spec.env.items()}
-    with TemporaryDirectory(prefix="flume-acp-") as cwd:
-        async with (
-            asyncio.timeout(spec.timeout_seconds),
-            spawn_stdio_connection(
-                client.handle,
-                spec.command,
-                *spec.args,
-                cwd=cwd,
-                env=env,
-                stderr=asyncio.subprocess.DEVNULL,
-                limit=1_048_576,
-                shutdown_timeout=0.5,
-            ) as (conn, _),
-        ):
-            return await client.run(conn, cwd, prompt, spec.session_mode)
+    try:
+        with TemporaryDirectory(prefix="flume-acp-") as cwd:
+            async with (
+                asyncio.timeout(spec.timeout_seconds),
+                spawn_stdio_connection(
+                    client.handle,
+                    spec.command,
+                    *spec.args,
+                    cwd=cwd,
+                    env=env,
+                    stderr=asyncio.subprocess.DEVNULL,
+                    limit=1_048_576,
+                    shutdown_timeout=0.5,
+                ) as (conn, _),
+            ):
+                options = await client.start(conn, cwd, spec)
+                yield conn, options
+    except (TimeoutError, ToolException):
+        raise
+    except RequestError as exc:
+        code = exc.code if type(exc.code) is int else None
+        logger.warning("ACP request failed code=%s", code)
+        raise ToolException("ACP request failed") from None
+    except Exception as exc:
+        # Agent errors and stderr may contain task data, environment values or credentials.
+        logger.warning("ACP invocation failed error=%s", type(exc).__name__)
+        raise ToolException("ACP invocation failed") from None
+
+
+async def list_models(spec: ACPAgent, *, model: str | None = None) -> dict[str, ACPSelector]:
+    """Inspect a fresh session without prompting, even when the configured selections are stale."""
+    probe = ACPAgent.model_validate({**spec.model_dump(), "model": model, "reasoning_effort": None})
+    async with _session(probe, _Client(0)) as (_, options):
+        return {key: choice for key in _SELECTORS if (choice := _selector(options, key))}
 
 
 def build_invoke_acp_agent_tool(
@@ -166,18 +245,12 @@ def build_invoke_acp_agent_tool(
         if spec is None:
             raise ToolException("Unknown ACP agent")
         logger.info("Invoking ACP agent=%s", agent)
+        client = _Client(min(max_chars, _MAX_RESPONSE))
         try:
-            return await _invoke(spec, prompt, min(max_chars, _MAX_RESPONSE))
+            async with _session(spec, client) as (conn, _):
+                return await client.prompt(conn, prompt)
         except TimeoutError:
             logger.warning("ACP agent=%s timed out", agent)
             raise
-        except RequestError as exc:
-            code = exc.code if type(exc.code) is int else None
-            logger.warning("ACP agent=%s request failed code=%s", agent, code)
-            raise ToolException("ACP request failed") from None
-        except Exception as exc:
-            # Agent errors and stderr may contain task data, environment values or credentials.
-            logger.warning("ACP agent=%s error=%s", agent, type(exc).__name__)
-            raise ToolException("ACP invocation failed") from None
 
     return invoke_acp_agent

@@ -10,23 +10,38 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import SecretStr, ValidationError
 
 from acp_flume import Harness, ToolFinished, ToolStarted
-from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool
+from acp_flume.acp import ACPAgent, build_invoke_acp_agent_tool, list_models
 from tests.models import Script, call, propose
 
 
-def peer(*, marker: Path | None = None, timeout: float = 5, mode: str | None = None) -> BaseTool:
+def agent(
+    *,
+    marker: Path | None = None,
+    timeout: float = 5,
+    mode: str | None = None,
+    effort_id: str = "",
+    model: str | None = None,
+    effort: str | None = None,
+) -> ACPAgent:
     env = {"EXPLICIT": SecretStr("$literal")}
     if marker:
         env["PID_FILE"] = SecretStr(str(marker))
-    spec = ACPAgent(
+    if effort_id:
+        env["EFFORT_ID"] = SecretStr(effort_id)
+    return ACPAgent(
         command=sys.executable,
         args=(str(Path(__file__).with_name("stdio_peer.py").absolute()), "literal argument"),
         description="Work in a temporary directory",
         env=env,
         session_mode=mode,
+        model=model,
+        reasoning_effort=effort,
         timeout_seconds=timeout,
     )
-    return build_invoke_acp_agent_tool({"worker": spec})
+
+
+def peer(*, marker: Path | None = None, timeout: float = 5, mode: str | None = None) -> BaseTool:
+    return build_invoke_acp_agent_tool({"worker": agent(marker=marker, timeout=timeout, mode=mode)})
 
 
 async def test_acp_isolates_calls_and_collects_only_session_messages(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,6 +83,55 @@ async def test_mode_is_confirmed_before_prompt_and_account_notices_are_private(
         await peer().ainvoke({**task, "session_mode": "auto"})
 
 
+async def test_live_selectors_ignore_stale_pins_and_never_send_a_prompt(tmp_path: Path) -> None:
+    marker = tmp_path / "peer"
+    spec = agent(marker=marker, effort_id="custom", model="removed", effort="removed")
+    original = await list_models(spec)
+    assert original["model"].current == "base" and original["model"].options["plus"] == "Plus"
+    assert original["reasoning_effort"].options == {"low": "Low"}
+    assert "sensitive" not in repr(original)
+    assert marker.read_text().isdigit()
+    preview = await list_models(spec, model="plus")
+    assert preview["model"].current == "plus"
+    assert preview["reasoning_effort"].options == {"low": "Low", "high": "High"}
+    assert marker.read_text().isdigit()
+    assert spec.model == spec.reasoning_effort == "removed"
+    assert await list_models(agent()) == {}
+
+
+@pytest.mark.parametrize("effort_id", ["reasoning_effort", "effort", "thought_level", "custom"])
+async def test_model_then_effort_use_the_new_snapshot(effort_id: str) -> None:
+    spec = agent(effort_id=effort_id, mode="read-only", model="plus", effort="high")
+    tool = build_invoke_acp_agent_tool({"worker": spec})
+    args = {"agent": "worker", "prompt": "settings"}
+    assert (await tool.ainvoke(args)).startswith("read-only/plus/high|")
+    for key in ("model", "reasoning_effort"):
+        with pytest.raises(ValidationError):
+            await tool.ainvoke({**args, key: "override"})
+
+
+@pytest.mark.parametrize(
+    ("effort_id", "model", "effort", "reason"),
+    [
+        ("", "plus", None, "Unavailable ACP model"),
+        ("effort", "not-listed", None, "Unavailable ACP model"),
+        ("effort", "base", "high", "Unavailable ACP reasoning_effort"),
+        ("effort", "ignored", None, "not confirmed"),
+        ("effort", "reset", None, "not confirmed"),
+        ("", None, "high", "Unavailable ACP reasoning_effort"),
+    ],
+)
+async def test_no_task_data_before_every_setting_is_confirmed(
+    tmp_path: Path, effort_id: str, model: str | None, effort: str | None, reason: str
+) -> None:
+    marker = tmp_path / "peer"
+    spec = agent(marker=marker, effort_id=effort_id, mode="read-only", model=model, effort=effort)
+    tool = build_invoke_acp_agent_tool({"worker": spec})
+    with pytest.raises(ToolException, match=reason):
+        await tool.ainvoke({"agent": "worker", "prompt": "secret"})
+    assert marker.read_text().isdigit()
+
+
 @pytest.mark.parametrize("task", ["exit", "partial", "empty", "large", "rejected", "malformed"])
 async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.LogCaptureFixture) -> None:
     model = Script(
@@ -92,6 +156,11 @@ async def test_incomplete_acp_runs_are_failed_tools(task: str, caplog: pytest.Lo
         {"timeout_seconds": True},
         {"timeout_seconds": float("inf")},
         {"session_mode": " "},
+        {"model": ""},
+        {"model": "bad\0value"},
+        {"model": 5},
+        {"reasoning_effort": " high"},
+        {"reasoning_effort": True},
         {"auto_approve_permissions": True},
     ],
 )
