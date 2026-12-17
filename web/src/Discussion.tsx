@@ -23,7 +23,7 @@ const phases: Record<Dispatch["status"], string> = {
 
 export function topicState(info: TopicInfo) {
   if (info.error) return "同步异常"
-  if (!info.thread) return "正在建聊"
+  if (info.binding !== "ready") return "正在建聊"
   return phases[info.state]
 }
 

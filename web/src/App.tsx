@@ -328,7 +328,7 @@ export function App() {
             </a>
           )}
           <span className="bar-space" />
-          {topic?.info.thread ? (
+          {topic?.info.binding === "ready" && topic.info.thread ? (
             <a className="linked topic-link" href={`codex://threads/${topic.info.thread.id}`}>
               打开 Codex <ArrowUpRight size={14} />
             </a>

@@ -141,7 +141,7 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
         )
         topic = Topic.model_validate_json(_body(client.post("topics", json=data.model_dump())))
         deadline = time.monotonic() + 10
-        while topic.info.binding in ("pending", "creating") and time.monotonic() < deadline:
+        while not topic.info.error and topic.info.binding in ("pending", "creating") and time.monotonic() < deadline:
             time.sleep(0.25)
             topic = Topic.model_validate_json(_body(client.get(f"topics/{topic.info.id}")))
     else:
@@ -167,7 +167,7 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
         "url": topic_url(args.port, info.id),
         "topic_id": info.id,
         "round": len(topic.rounds),
-        "chat": f"codex://threads/{info.thread.id}" if info.thread else None,
+        "chat": f"codex://threads/{info.thread.id}" if info.binding == "ready" and info.thread else None,
         "binding": info.binding,
         "summary": topic.rounds[-1].summary.status,
         "error": info.error,

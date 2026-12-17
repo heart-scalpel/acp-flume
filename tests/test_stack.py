@@ -1,16 +1,19 @@
 """Desktop bridge contracts, authorization, and uncertain delivery across a real socket disconnect."""
 
 import asyncio
+import json
+import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from server.desk.models import Agent, Ask, Problem, Return, Threads, uid
 from server.desk.service import Desk
 from server.desk.store import Store
+from server.stack import manage
 from server.stack import protocol as wire
 from server.stack.bridge import Bridge
 from server.stack.config import PublicConfig, Route
@@ -139,3 +142,77 @@ async def test_disconnect_after_dispatch_is_unknown_and_never_replayed(local: Pa
         finally:
             await events.aclose()
             await desk.close()
+
+
+async def test_shutdown_after_enqueue_before_first_receipt_blocks_manual_retry(local: Path) -> None:
+    bridge = Bridge(SPEC.hello("desk"))
+    worker = Worker(peers(), SPEC, local_codex(local), local, "desk")
+    db = local / "state.db"
+    desktop = RemoteDesktop(bridge, SPEC.port)
+    ask = Ask(id=uid(), agent="claude", question="test", target="web")
+    delivery = Return(id=uid(), target=OTHER)
+    async with asyncio.timeout(10), bridge.listen("sock"):
+        desk = Desk(Store(db), [SPEC.routes[0].agent], RemoteReviewers(bridge), desktop)
+        reader, writer = await asyncio.open_unix_connection("sock")
+        try:
+            writer.write(wire.encode(bridge.hello))
+            assert await reader.readline() == wire.encode(bridge.hello)
+            desk.save(desk.store.start(ask).model_copy(update={"status": "completed", "answer": "ok"}))
+            desk.transfer(ask.id, delivery)
+            call = wire.Call.model_validate_json(await reader.readline())
+            # The host has queued the message but the relay has not flushed either receipt.
+            held: list[wire.Reply] = []
+            await worker.execute(call, held.append)
+            assert [r.body.status for r in held if isinstance(r.body, wire.Recorded)] == ["sending", "queued"]
+        finally:
+            await desk.close()
+            writer.close()
+            await writer.wait_closed()
+            await worker.pool.close()
+    recovered = Desk(Store(db), [SPEC.routes[0].agent], RemoteReviewers(bridge), desktop)
+    try:
+        previous = recovered.transfer(ask.id, delivery)
+        assert [item.status for item in previous.deliveries] == ["unknown"]
+        with pytest.raises(Problem) as retry:
+            recovered.transfer(ask.id, Return(id=uid(), target=OTHER))
+        assert retry.value.status == 409 and retry.value.failure.code == "already_sent"
+        (submitted,) = (local / "received.jsonl").read_text().splitlines()
+        assert json.loads(submitted)["params"]["clientUserMessageId"] == delivery.id
+    finally:
+        await recovered.close()
+
+
+def test_port_probe_distinguishes_listener_from_closing_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    # This checkout does not own the test listener. Avoid requiring Docker in the unit suite.
+    monkeypatch.setattr(manage, "COMPOSE", ("false",))
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        address = server.getsockname()
+        port = address[1]
+        assert not manage._available(port, "desk", 2028)
+        with socket.create_connection(address, timeout=2) as peer:
+            connection, _ = server.accept()
+            with connection:
+                connection.shutdown(socket.SHUT_WR)
+                assert peer.recv(1) == b""
+            server.close()
+            assert manage._available(port, "desk", 2028)
+        assert manage._available(port, "desk", 2028)
+
+
+def test_worker_version_tracks_effective_private_settings(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    options = peers()
+    original = manage._worker_version("build", options, SPEC)
+    monkeypatch.setenv("CODEX_THREAD_ID", uid())
+    assert manage._worker_version("build", options, SPEC) == original
+    monkeypatch.setenv("CODEX_HOME", str(local / "other"))
+    switched = manage._worker_version("build", options, SPEC)
+    assert switched != original
+    monkeypatch.setenv("FLUME_CODEX_PATH", str(local / "new-cli"))
+    changed = manage._worker_version("build", options, SPEC)
+    assert changed != switched
+    options.acp_agents["claude"].env["EXPLICIT"] = SecretStr("changed-private-value")
+    rotated = manage._worker_version("build", options, SPEC)
+    assert rotated != changed and len(bytes.fromhex(rotated)) == 32

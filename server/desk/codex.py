@@ -175,6 +175,16 @@ class Rpc:
                     continue
                 if reply.error:
                     if (
+                        method == "thread/queue/list"
+                        and reply.error.code == -32603
+                        and reply.error.message
+                        == (
+                            "failed to read thread: invalid thread-store request: "
+                            f"no rollout found for thread id {params.get('threadId')}"
+                        )
+                    ):
+                        raise Problem(404, "thread_not_saved", "当前 Codex 找不到该聊天的持久记录。")
+                    if (
                         method == "thread/resume"
                         and reply.error.code == -32600
                         and reply.error.message == f"thread {params.get('threadId')} already has an active writer"
@@ -326,6 +336,24 @@ class Codex:
             or shutil.which("codex")
         )
 
+    @staticmethod
+    def environment() -> dict[str, str]:
+        keys = (
+            "HOME",
+            "USER",
+            "PATH",
+            "LANG",
+            "TMPDIR",
+            "CODEX_HOME",
+            "XDG_CONFIG_HOME",
+            "SHELL",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+        )
+        return {k: os.environ[k] for k in keys if k in os.environ}
+
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[Rpc]:
         if not self.executable:
@@ -342,25 +370,7 @@ class Codex:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 limit=4_194_304,
-                env={
-                    k: v
-                    for k, v in os.environ.items()
-                    if k
-                    in {
-                        "HOME",
-                        "USER",
-                        "PATH",
-                        "LANG",
-                        "TMPDIR",
-                        "CODEX_HOME",
-                        "XDG_CONFIG_HOME",
-                        "SHELL",
-                        "HTTP_PROXY",
-                        "HTTPS_PROXY",
-                        "ALL_PROXY",
-                        "NO_PROXY",
-                    }
-                },
+                env=self.environment(),
             )
             try:
                 if not process.stdout or not process.stdin:

@@ -219,7 +219,11 @@ class Desk:
             if delivery.status == "sending":
                 rejected = isinstance(exc, Problem) and exc.failure.code == "codex_rejected"
                 lost = isinstance(exc, Problem) and exc.failure.code == "bridge_lost"
-                uncertain = lost or (delivery.thread is not None and not rejected)
+                # During shutdown the host can already have queued the message
+                # while both progress events are still in transit.
+                uncertain = (
+                    isinstance(exc, asyncio.CancelledError) or lost or (delivery.thread is not None and not rejected)
+                )
                 status = "unknown" if uncertain else "failed"
                 reason = exc.failure.message if isinstance(exc, Problem) else "未确认回传，请核对目标聊天。"
                 update(delivery.model_copy(update={"status": status, "error": reason}))

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event
 from threading import Thread as Worker
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -321,5 +322,79 @@ async def test_restart_recovers_pending_receipt_before_any_web_view(local_model:
         assert request.count(b"recover-once") == 1
         async with codex.connect() as reader:
             assert not await reader.queued(thread.id)
+    finally:
+        await desk.close()
+
+
+@pytest.mark.parametrize(
+    ("binding", "stage"),
+    [
+        ("creating", "unnamed"),
+        ("creating", "named"),
+        ("ready", "unnamed"),
+        ("ready", "named"),
+        ("ready", "switched"),
+    ],
+)
+async def test_restart_before_first_brief(
+    local_model: list[bytes],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    binding: Literal["creating", "ready"],
+    stage: Literal["unnamed", "named", "switched"],
+) -> None:
+    from server.desk.service import Desk
+    from tests.desk_server import peers
+
+    named = stage != "unnamed"
+    codex = Codex()
+    async with codex.connect() as creator:
+        thread = await creator.create("binding recovery", None)
+        if named:
+            await creator.rename(thread.model_copy(update={"title": "My custom title"}))
+    # Older releases recorded "ready" before name/set made the empty thread durable.
+    note = Note(id=uid(), question="first-brief", to="all", epoch=1)
+    members = ["claude", "agy"]
+    info = TopicInfo(
+        id=note.id, members=members, origin=None, title=thread.title, thread=thread, binding=binding, updated_at=now()
+    )
+    replies = [Reply(agent=name, status="completed", text=f"answer-{name}", updated_at=now()) for name in members]
+    post = Post(request=note, replies=replies, created_at=now())
+    database = tmp_path / "binding.sqlite3"
+    store = Store(database)
+    try:
+        store.save_topic(Topic(info=info, rounds=[Round(posts=[post])]))
+    finally:
+        store.close()
+    if stage == "switched":
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "config.toml").write_bytes((tmp_path / "config.toml").read_bytes())
+        monkeypatch.setenv("CODEX_HOME", str(other))
+    desk = Desk.local(peers(), {}, Store(database), codex)
+    try:
+        room = desk.discussions.room(note.id)
+        async with asyncio.timeout(30):
+            assert room.worker
+            await room.worker
+            if stage != "named":
+                assert room.topic.info.binding == "failed" and not local_model
+                assert room.topic.info.thread == thread
+                monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+                room.retry()
+                assert room.worker
+                await room.worker
+        result = room.topic
+        assert not result.info.error and result.info.state == "completed"
+        assert result.info.binding == "ready" and result.info.thread
+        assert (result.info.thread.id == thread.id) == named
+        assert len(result.dialogue) == 1 and result.dialogue[0].client_id == result.rounds[0].summary.id
+        if named:
+            async with codex.connect() as reader:
+                saved = await reader.call("thread/read", threadId=thread.id, includeTurns=False)
+                assert isinstance(saved, dict) and saved["thread"]["name"] == "My custom title"
+        (prompt,) = local_model
+        for text in (b"answer-claude", b"answer-agy"):
+            assert prompt.count(text) == 1
     finally:
         await desk.close()

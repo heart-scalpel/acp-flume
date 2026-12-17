@@ -1,8 +1,10 @@
 """Build, start and stop the Compose stack together with its desktop worker."""
 
 import argparse
+import errno
 import fcntl
 import hashlib
+import json
 import os
 import socket
 import subprocess
@@ -13,12 +15,14 @@ from io import BytesIO
 from pathlib import Path
 
 import httpx
+from acp.transports import default_environment
 from pydantic import TypeAdapter
-from sluice.core.config import get_settings
 
+from server.config import Options
+from server.desk.codex import Codex
 from server.desk.models import DEFAULT_PORT, READY
 
-from .config import Port, local_config
+from .config import Port, PublicConfig, local_config
 from .host import COMPOSE, STATE
 
 
@@ -56,6 +60,27 @@ def build() -> str:
     return digest
 
 
+def _worker_version(build_digest: str, options: Options, public: PublicConfig) -> str:
+    # The public handshake intentionally excludes host settings. Hash the
+    # resolved values locally, including ACP env values masked by SecretStr.
+    inputs = {
+        "build": build_digest,
+        "routes": public.hello("desk").config,
+        "options": options.model_dump(mode="json"),
+        "acp_environment": default_environment(),
+        "overrides": {
+            name: {key: value.get_secret_value() for key, value in agent.env.items()}
+            for name, agent in options.acp_agents.items()
+        },
+        "codex": Codex().executable,
+        "codex_environment": Codex.environment(),
+        "compose": {
+            k: os.getenv(k) for k in ("COMPOSE_PROJECT_NAME", "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG")
+        },
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
 def _running() -> bool:
     with (STATE / "worker.lock").open("ab") as lock:
         try:
@@ -90,10 +115,16 @@ def _launch(version: str) -> subprocess.Popen[bytes]:
 
 def _available(port: int, service: str, internal: int) -> bool:
     with socket.socket() as sock:
+        # Match the published listener's restart behavior while a previous
+        # connection is closing. Never enable sharing with another listener.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
+            sock.listen()
             return True
-        except OSError:
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
             current = subprocess.run(
                 [*COMPOSE, "port", service, str(internal)], capture_output=True, text=True, check=False
             )
@@ -139,13 +170,10 @@ def up() -> None:
     if port == api or not _available(port, "desk", DEFAULT_PORT) or not _available(api, "gateway", 2027):
         raise ValueError("端口已占用或相同，请指定 DESK_PORT 和 UVICORN_PORT 后重试。")
     os.environ["DESK_PORT"] = str(port)
-    _, public = local_config(port)
+    options, public = local_config(port)
     (STATE / "public.env").write_text(f"FLUME_STACK_SPEC={public.model_dump_json()}\n")
     subprocess.run([*COMPOSE, "config", "--quiet"], check=True)
-    digest = build()
-    # Also refresh the host worker when paths or credentials change without a route change.
-    files = (Path(".env"), Path(get_settings().app_config_path))
-    version = ":".join([digest, public.hello("desk").config, *(str(f.stat().st_mtime_ns) for f in files)])
+    version = _worker_version(build(), options, public)
     marker = STATE / "run"
     if _running() and (not marker.exists() or marker.read_text() != version):
         _stop()

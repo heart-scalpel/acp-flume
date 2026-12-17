@@ -82,12 +82,28 @@ def _reference(note: Note, *, reply: Reply | None = None) -> str:
     )
 
 
+def _unwritten(topic: Topic) -> bool:
+    return not topic.dialogue and all(
+        rnd.brief == "pending"
+        and all(r.sync in ("pending", "skipped") for _, r in contributions(rnd))
+        and all(
+            job.status in ("collecting", "pending", "superseded") and not job.receipt and not job.turn_id
+            for job in jobs(rnd)
+        )
+        for rnd in topic.rounds
+    )
+
+
 def _recover(topic: Topic) -> bool:
     before = topic.model_dump_json()
     topic.waiting = None
-    if topic.info.binding == "creating":
+    if topic.info.binding == "creating" and not topic.info.thread:
         topic.info.binding = "unknown"
         topic.info.error = "建聊回执丢失，请在 Codex 中核对。为避免重复，不会自动重建。"
+    elif topic.info.binding in ("ready", "creating") and topic.info.thread and _unwritten(topic):
+        # Old journals could publish an ID before name/set made the thread durable.
+        topic.info.binding = "creating"
+        topic.info.error = None
     for rnd in topic.rounds:
         if rnd.brief == "injecting":
             rnd.brief = "unknown"
@@ -322,7 +338,7 @@ class Room:
             self.schedule()
 
     def _watching(self) -> bool:
-        return self.watch_until > asyncio.get_running_loop().time() and self.topic.info.thread is not None
+        return self.watch_until > asyncio.get_running_loop().time() and self.topic.info.binding == "ready"
 
     def _work(self) -> bool:
         info = self.topic.info
@@ -438,7 +454,10 @@ class Room:
     def _failed(self, exc: Exception) -> None:
         info = self.topic.info
         certain = isinstance(exc, Problem) and exc.failure.code == "codex_rejected"
-        if info.binding == "creating":
+        if info.thread and info.binding in ("creating", "pending"):
+            # The ID is known. A transport failure only permits checking that same ID again.
+            info.binding = "creating"
+        elif info.binding == "creating":
             info.binding = "failed" if certain else "unknown"
         elif info.binding == "pending":
             info.binding = "failed"
@@ -510,16 +529,43 @@ class Room:
                 return post.dispatch
         return None
 
+    async def _recover_binding(self, rpc: Channel) -> bool:
+        info = self.topic.info
+        if info.thread is None:
+            raise RuntimeError("Missing provisional Codex thread")
+        try:
+            # A queue read checks the backing store even for a thread with
+            # no turns. Reapplying name/set could undo a desktop rename.
+            await rpc.queued(info.thread.id)
+        except Problem as exc:
+            if exc.failure.code != "thread_not_saved" or not _unwritten(self.topic):
+                raise
+            if info.binding == "pending":
+                # Explicit retry. We checked the original ID again in case
+                # the user has switched back to the correct CLI account.
+                info.thread = None
+            else:
+                info.binding = "failed"
+                info.error = "未找到尚未写入的空聊天。请核对 Codex 登录目录，再点「重新核对」。仍找不到时将新建聊天。"
+            self.save()
+            return False
+        info.binding = "ready"
+        self.save()
+        return True
+
     async def _write(self, rpc: Channel) -> None:
         info = self.topic.info
+        if info.thread and info.binding in ("creating", "pending") and not await self._recover_binding(rpc):
+            return
         if not info.thread:
             info.binding = "creating"
             self.save()
             thread = await rpc.create(f"讨论 · {info.title}", info.origin)
             info.thread = thread
-            info.binding = "ready"
             self.save()
             await rpc.rename(thread)
+            info.binding = "ready"
+            self.save()
         else:
             thread = info.thread
             try:

@@ -17,6 +17,8 @@ from integration.conftest import HEADERS
 from server.desk.codex import Codex
 from server.desk.models import Exchange, Topic, uid
 from server.stack.manage import _wait
+from tests.codex_peer import OTHER
+from tests.desk_server import local_codex
 from tests.test_desk import discussion, wait_topic
 
 pytest_plugins = ["integration.desk_codex"]
@@ -160,3 +162,23 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         assert Exchange.model_validate_json((await web.get(f"turns/{key}")).content).status == "cancelled"
         assert (await gateway.get(row_url)).json()["output"] == saved["output"]
         assert (await web.get("threads")).status_code == 200 and len(local_model) == 3
+
+        # A shell-only override must reach the live worker even though no
+        # public route, image, config file or Compose service has changed.
+        state = Path(env["FLUME_STACK_DIR"])
+        public = (state / "public.env").read_bytes()
+        original = (state / "run").read_text()
+        offline = local_codex(Path(env["CODEX_HOME"])).executable
+        assert offline
+        await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "server.stack.manage", "up"],
+            env={**env, "FLUME_CODEX_PATH": offline},
+            cwd=ROOT,
+            check=True,
+            timeout=120,
+        )
+        selected = await web.get("threads", params={"q": "交互"})
+        assert selected.status_code == 200 and [t["id"] for t in selected.json()["items"]] == [OTHER]
+        assert (state / "public.env").read_bytes() == public
+        assert (state / "run").read_text() != original
