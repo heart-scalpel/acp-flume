@@ -69,17 +69,18 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | 路由 | 行为 |
 | --- | --- |
 | `default` | 模型按需调用 `invoke_acp_agent(agent, prompt)`，工具结果可以进入下一轮模型输入 |
-| `acp` | 在 `agents` 里另加 `name: acp` 后启用。强制一次工具调用，直接返回子进程结果。缺少调用、未知 agent、超时或半截回复都会失败 |
+| `acp` | 在 `agents` 里另加 `name: acp` 后启用。模型选择一个已注册的 agent 并整理任务，直接返回子进程结果。缺少调用、未知 agent、超时或半截回复都会失败 |
+| 与 ACP agent 同名的路由 | 在 `agents` 里显式声明，例如 `name: agy`。将原始问题直接交给指定 CLI，跳过调度模型。保留名称为 `default`、`acp`、`insights` |
 
 模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。每次调用新建进程与会话，拒绝权限申请，不提供文件和终端接口。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
 
-运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。按现有图的收尾预算，专用路由需要 `max_model_calls >= 2` 和 `max_tool_calls >= 1`，成功时仅调用一次模型。
+运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。`acp` 和同名直连路由都需要 `max_tool_calls >= 1`。`acp` 还需要 `max_model_calls >= 2` 预留收尾预算，成功时只调用一次调度模型。
 
 在其他 Python 项目中用 `uv add '/path/to/acp-flume[acp]'` 安装可选依赖。从 `acp_flume.acp` 导入 `ACPAgent` 和 `build_invoke_acp_agent_tool`，把返回的工具放进现有 `Harness` 的 `tools` 即可。完整的直接返回装配见 [server/delegation.py](server/delegation.py)。
 
 ### 使用本机 CLI
 
-先运行 `make config`。参考 [examples/cli.yaml](examples/cli.yaml) 配置根目录 `config.yaml`，在 `extensions.acp_agents` 下只保留本机已登录、可以执行的 CLI。若三者都已就绪，也可以用 `export SLUICE_APP_CONFIG_PATH=examples/cli.yaml` 直接切换到完整示例。
+先运行 `make config`。参考 [examples/cli.yaml](examples/cli.yaml) 配置根目录 `config.yaml`，在 `extensions.acp_agents` 下只保留本机已登录、可以执行的 CLI，并从 `agents` 中删除不用的同名路由。若三者都已就绪，也可以用 `export SLUICE_APP_CONFIG_PATH=examples/cli.yaml` 直接切换到完整示例。
 
 - **Google Antigravity** 使用原生 `agy acp`。先在终端用 `agy acp --help` 确认可用。默认从 `PATH` 查找 `agy`，也可将 `command` 设为绝对路径。只用它时无需安装 Node.js 适配器。
 - **Codex 和 Claude** 需要 `make install-acp`。该命令使用 npm 将 [Codex 适配器](https://github.com/agentclientprotocol/codex-acp) 和 [Claude 适配器](https://github.com/agentclientprotocol/claude-agent-acp) 装入 Git 忽略的 `.local/acp`。在 `.env` 里将 `FLUME_CODEX_PATH`、`FLUME_CLAUDE_PATH` 分别设为对应 CLI 的绝对路径，可用 `type -a codex claude` 定位。
@@ -93,7 +94,16 @@ uv run --locked --env-file .env -m server.cli claude '只回复 CLAUDE_READY'
 uv run --locked --env-file .env -m server.cli agy '只回复 AGY_READY'
 ```
 
-走网关时，先启动本机工具调用模型（示例使用 `./examples/local-qwen`），再运行 `make dev`。在 `/api/runs/stream/acp` 的问题中点名 `codex`、`claude` 或 `agy`，由调度模型选择 agent 并整理任务。需要确保目标或原文不变时请用上面的直接命令。
+**通过网关直连**时，运行 `make dev`，无需启动 Qwen。请求路径末尾使用 `agy`、`codex` 或 `claude`。目标由服务端配置绑定，正文中的 `agent` 字段无法覆盖它。成功时 `usage` 记录 0 次调度模型调用和 1 次工具调用，CLI 内部的模型用量由服务商单独记录。
+
+```sh
+curl -fsSN http://127.0.0.1:2027/api/runs/stream/agy \
+  -H 'Content-Type: application/json' \
+  -H "traceparent: 00-$(openssl rand -hex 16)-$(openssl rand -hex 8)-01" \
+  -d '{"platform_input":{"query":"只回复 AGY_READY"},"business_input":{}}'
+```
+
+**让模型选择 CLI** 时，另行启动支持工具调用的模型（示例使用 `./examples/local-qwen`），向 `/api/runs/stream/acp` 提问。模型可能选错目标或改写提示词，需要准确指定接收方时请用同名直连路由。
 
 示例为每次调用新建临时目录。通过 `session_mode` 让 Codex 进入 `read-only`，Claude 和 Antigravity 进入 `plan`，确认模式后才发送任务。Antigravity 还启用了终端沙箱并关闭遥测。未配置模式的 agent 使用其默认值。CLI 仍会使用本机账号和服务商配置，任务可能发送到远程模型，请勿传入未授权的数据。
 

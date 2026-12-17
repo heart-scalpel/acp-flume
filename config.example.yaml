@@ -57,6 +57,10 @@ agents:
   # - name: acp
   #   max_concurrency: 1
   #   timeout_seconds: 180
+  # 可选直连路由，将原文发给上面同名的 ACP 程序。使用示例超时时请将 tool_timeout 调至 615。
+  # - name: agy
+  #   max_concurrency: 1
+  #   timeout_seconds: 630
   # - name: insights
   #   max_concurrency: 2
   #   timeout_seconds: 300

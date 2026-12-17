@@ -1,13 +1,17 @@
 """Optional bridge. Import this module only in a host with sluice-gateway installed."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import Protocol
 
 from sluice import AgentChunk, AgentFactory, AgentRequest, EventType
 
-from .harness import Harness
-from .types import Card, Result, TextDelta, ToolFinished, ToolStarted, Turn
+from .types import Card, Event, Result, TextDelta, ToolFinished, ToolStarted, Turn
+
+
+class _Runner(Protocol):
+    def astream(self, turn: Turn) -> AsyncGenerator[Event]: ...
 
 
 def to_turn(request: AgentRequest) -> Turn:
@@ -36,7 +40,7 @@ _DISPLAY = {
 
 @dataclass(frozen=True, slots=True)
 class _Agent:
-    harness: Harness
+    harness: _Runner
     map_turn: Callable[[AgentRequest], Turn]
 
     async def astream(self, request: AgentRequest) -> AsyncIterator[AgentChunk]:
@@ -52,7 +56,7 @@ class _Agent:
                     yield AgentChunk(_DISPLAY[type(event)].value, data)
 
 
-def agent_factory(harness: Harness, *, map_turn: Callable[[AgentRequest], Turn] = to_turn) -> AgentFactory:
-    """Register the shared compiled graph with sluice.create_app(agent_factories=...)."""
+def agent_factory(harness: _Runner, *, map_turn: Callable[[AgentRequest], Turn] = to_turn) -> AgentFactory:
+    """Register a shared Flume event source with sluice.create_app(agent_factories=...)."""
     agent = _Agent(harness, map_turn)
     return lambda: agent

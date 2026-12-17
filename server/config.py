@@ -46,6 +46,10 @@ class Options(_Config):
     acp_agents: dict[AgentName, ACPAgent] = Field(default_factory=dict)
     insights: Workspace | None = None
 
+    def direct_agents(self, app: AppConfig) -> set[str]:
+        names = {agent.name for agent in app.agents} - {"default", "acp", "insights"}
+        return names.intersection(self.acp_agents)
+
     @classmethod
     def parse(cls, app: AppConfig, settings: Settings) -> "Options":
         options = cls.model_validate(_unfreeze(app.extensions))
@@ -57,6 +61,10 @@ class Options(_Config):
             if options.acp_agents:
                 raise ValueError("ACP agents need a chat model with tool calling")
         expected = {"default", "insights"} if options.insights else {"default"}
+        direct = options.direct_agents(app)
+        if direct and not options.limits.max_tool_calls:
+            raise ValueError("Direct ACP routes require a tool call")
+        expected.update(direct)
         if app.get_agent("acp"):
             if not options.acp_agents:
                 raise ValueError("The acp route requires extensions.acp_agents")

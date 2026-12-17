@@ -6,7 +6,7 @@ extensions:
     base_url: http://127.0.0.1:8000/v1
     api_key: $FLUME_MODEL_API_KEY
   system_prompt: |-
-    用户点名已配置的 CLI 时，用 invoke_acp_agent 将完整任务交给对应的 agent。
+    用户点名已配置的 CLI 时，用 invoke_acp_agent 将完整任务交给对应的 agent。Google Antigravity（谷歌反重力）对应 agy。
     保留用户指定的输出格式。未点名时自行回答。
   limits:
     max_tool_calls: 1
@@ -41,6 +41,16 @@ agents:
   - name: acp
     max_concurrency: 1
     timeout_seconds: 780
+  # 可选的同名直连路由。删除上方 CLI 时也删除这里对应的路由。
+  - name: agy
+    max_concurrency: 1
+    timeout_seconds: 630
+  - name: codex
+    max_concurrency: 1
+    timeout_seconds: 630
+  - name: claude
+    max_concurrency: 1
+    timeout_seconds: 630
 database:
   postgres_url: $FLUME_DATABASE_URL
 deployment:
