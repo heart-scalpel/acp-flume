@@ -36,7 +36,8 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | --- | --- |
 | 调模型、提示词和每轮预算 | [config.example.yaml](config.example.yaml) 的 `extensions` |
 | 注册 ACP 工具、跑完整的反馈聚类 | [可运行配置](examples/cluster.yaml) 和 [验证步骤](examples/README.md#通过-acp-聚类) |
-| 点名调用 Codex、Claude 或 Google Antigravity | [CLI 配置](examples/cli.yaml) 和 [本机使用说明](#使用本机-cli) |
+| 调用 Codex、Claude 或 Google Antigravity | [CLI 配置](examples/cli.yaml) 和 [本机使用说明](#使用本机-cli) |
+| 查看账号支持的模型和推理强度 | [选择模型和推理强度](#选择模型和推理强度) |
 | 改路由名、并发或整轮超时 | 同一文件的 `agents`，对外路径用 `route`，默认等于 `name` |
 | 改 API、PostgreSQL 和 Redis 端口，填写密钥 | [.env.example](.env.example)，默认端口依次为 2027、15432、16379 |
 | 看启动时怎样创建模型、复用图、释放连接 | [server/app.py](server/app.py) 和 [server/config.py](server/config.py) |
@@ -45,7 +46,9 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 
 `make config` 只生成缺少的文件。首次生成 `.env` 时会随机创建数据库密码。两个本地文件都被 Git 忽略。已有数据卷使用初始化时的密码，请保留对应的 `.env`。环境变量优先于文件，YAML 里的 `$NAME` 引用整个变量值。修改后用 `make doctor` 做离线检查，再重启 API。
 
-### 使用真实模型
+### 可选的调度模型
+
+只用 Codex、Claude 或 agy 时，直接按[本机 CLI](#使用本机-cli) 配置即可。以下设置用于启用 `default`、`acp` 和 `insights` 等需要调度模型的路由。
 
 把 `config.yaml` 里 `extensions` 下的 `model: echo` 替换为下面的 `model` 块，保留同级的提示词和预算。这里以本机 OpenAI 兼容的 Chat Completions 服务为例。
 
@@ -64,7 +67,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 
 ### 接入 ACP 工具
 
-把 `config.yaml` 的 `model` 换成支持工具调用的模型，在 `extensions.acp_agents` 以名字注册 Agent Client Protocol 程序。[配置模板](config.example.yaml) 包含可取消注释的示例。每项设置 `command`、字符串数组 `args`、`description`、`env` 和 `timeout_seconds`。相对命令从服务启动目录解析。程序在临时目录中运行，文件参数请用绝对路径。密钥用 `env` 里的 `$NAME` 引用。
+在 `extensions.acp_agents` 以名字注册 Agent Client Protocol 程序。要让模型选择工具，在 `extensions.model` 配置支持工具调用的模型。[配置模板](config.example.yaml) 包含可取消注释的示例。每项设置 `command`、字符串数组 `args`、`description`、`env` 和 `timeout_seconds`。相对命令从服务启动目录解析。程序在临时目录中运行，文件参数请用绝对路径。密钥用 `env` 里的 `$NAME` 引用。
 
 | 路由 | 行为 |
 | --- | --- |
@@ -80,7 +83,9 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 
 ### 使用本机 CLI
 
-先运行 `make config`。参考 [examples/cli.yaml](examples/cli.yaml) 配置根目录 `config.yaml`，在 `extensions.acp_agents` 下只保留本机已登录、可以执行的 CLI，并从 `agents` 中删除不用的同名路由。若三者都已就绪，也可以用 `export SLUICE_APP_CONFIG_PATH=examples/cli.yaml` 直接切换到完整示例。
+先运行 `make config`。以 [examples/cli.yaml](examples/cli.yaml) 为模板配置根目录 `config.yaml`。只保留本机已登录的 CLI 和 `agents` 中的同名路由，`default_agent` 需指向其中一个。若三者都已就绪，也可以用 `export SLUICE_APP_CONFIG_PATH=examples/cli.yaml` 直接切换到完整示例。
+
+直连示例只提供 `codex`、`claude`、`agy`，无需配置 `extensions.model` 或 `FLUME_MODEL_API_KEY`。已有混合配置可保留调度模型及其路由。
 
 - **Google Antigravity** 使用原生 `agy acp`。先在终端用 `agy acp --help` 确认可用。默认从 `PATH` 查找 `agy`，也可将 `command` 设为绝对路径。只用它时无需安装 Node.js 适配器。
 - **Codex 和 Claude** 需要 `make install-acp`。该命令使用 npm 将 [Codex 适配器](https://github.com/agentclientprotocol/codex-acp) 和 [Claude 适配器](https://github.com/agentclientprotocol/claude-agent-acp) 装入 Git 忽略的 `.local/acp`。在 `.env` 里将 `FLUME_CODEX_PATH`、`FLUME_CLAUDE_PATH` 分别设为对应 CLI 的绝对路径，可用 `type -a codex claude` 定位。
@@ -94,7 +99,7 @@ uv run --locked --env-file .env -m server.cli claude '只回复 CLAUDE_READY'
 uv run --locked --env-file .env -m server.cli agy '只回复 AGY_READY'
 ```
 
-**通过网关直连**时，运行 `make dev`，无需启动 Qwen。请求路径末尾使用 `agy`、`codex` 或 `claude`。目标由服务端配置绑定，正文中的 `agent` 字段无法覆盖它。成功时 `usage` 记录 0 次调度模型调用和 1 次工具调用，CLI 内部的模型用量由服务商单独记录。
+**通过网关直连**时，运行 `make dev`。请求路径末尾使用 `agy`、`codex` 或 `claude`。服务端绑定目标、模型和推理强度，请求正文无法覆盖。成功时 `usage` 记录 0 次调度模型调用和 1 次工具调用，CLI 内部的模型用量由服务商单独记录。
 
 ```sh
 curl -fsSN http://127.0.0.1:2027/api/runs/stream/agy \
@@ -103,9 +108,32 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/agy \
   -d '{"platform_input":{"query":"只回复 AGY_READY"},"business_input":{}}'
 ```
 
-**让模型选择 CLI** 时，另行启动支持工具调用的模型（示例使用 `./examples/local-qwen`），向 `/api/runs/stream/acp` 提问。模型可能选错目标或改写提示词，需要准确指定接收方时请用同名直连路由。
-
 示例为每次调用新建临时目录。通过 `session_mode` 让 Codex 进入 `read-only`，Claude 和 Antigravity 进入 `plan`，确认模式后才发送任务。Antigravity 还启用了终端沙箱并关闭遥测。未配置模式的 agent 使用其默认值。CLI 仍会使用本机账号和服务商配置，任务可能发送到远程模型，请勿传入未授权的数据。
+
+### 选择模型和推理强度
+
+从项目根目录查询 CLI 的 [ACP 会话选项](https://agentclientprotocol.com/protocol/v1/session-config-options)。每次查询新建临时会话，读取当前账号的可用值，不发送提示词。查询时忽略 YAML 里已指定的模型和强度，模型下架后也能重新查询。
+
+```sh
+uv run --locked --env-file .env -m server.cli codex --list-models
+uv run --locked --env-file .env -m server.cli claude --list-models
+uv run --locked --env-file .env -m server.cli agy --list-models
+```
+
+结果中 `model.current` 是 CLI 当前模型。`model.options` 的键是模型 ID，值是显示名。推理强度会随模型变化，选定模型后用 `--model` 预览它的 `reasoning_effort.options`。以下 ID 仅为示例，请以实际返回为准。
+
+```sh
+uv run --locked --env-file .env -m server.cli agy --list-models --model gemini-4-carbon
+```
+
+将两组选项的**键**写入 `config.yaml` 对应的 `extensions.acp_agents.<名称>`。三个 CLI 都使用相同的字段。以下两行替换 `agy` 下的同名字段。
+
+```yaml
+      model: "gemini-4-carbon"
+      reasoning_effort: "medium"
+```
+
+省略任一字段或填 `null` 会沿用 CLI 的对应默认值。`make doctor` 只检查本地配置，修改后需重启网关。每次执行时 Flume 先确认权限模式，再选择模型，按返回的新列表设置强度。选项不可用或之前的设置被重置时，Flume 会在发送任务前停止。Python 宿主可用 `await list_models(spec, model=...)` 查询，函数和 `ACPAgent` 都在 `acp_flume.acp`。
 
 ### 连接已有 PostgreSQL 和 Redis
 

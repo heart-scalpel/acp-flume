@@ -72,9 +72,8 @@ def test_echo_is_development_only(service: Settings) -> None:
         Options.parse(app, production)
 
 
-def test_cli_example_resolves_native_agy_and_local_adapters(
-    service: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def cli_service(service: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     config = Path("examples/cli.yaml").absolute()
     adapters = tmp_path / ".local/acp/node_modules/.bin"
     adapters.mkdir(parents=True)
@@ -84,20 +83,29 @@ def test_cli_example_resolves_native_agy_and_local_adapters(
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("FLUME_CODEX_PATH", sys.executable)
     monkeypatch.setenv("FLUME_CLAUDE_PATH", sys.executable)
-    monkeypatch.setenv("FLUME_MODEL_API_KEY", "local")
+    monkeypatch.delenv("FLUME_MODEL_API_KEY", raising=False)
+    return service.model_copy(update={"app_config_path": str(config)})
 
-    options = Options.parse(load_app_config(config), service)
-    assert set(options.acp_agents) == {"codex", "claude", "agy"}
+
+async def test_cli_example_starts_without_a_routing_model(cli_service: Settings, tmp_path: Path) -> None:
+    app = load_app_config(cli_service.app_config_path)
+    options = Options.parse(app, cli_service)
+    assert options.model is None
+    assert set(options.acp_agents) == options.direct_agents(app) == {"codex", "claude", "agy"}
+    assert all(spec.model is None and spec.reasoning_effort is None for spec in options.acp_agents.values())
     agy = options.acp_agents["agy"]
     assert agy.command == str(tmp_path / "agy")
     assert agy.args == ("acp", "--sandbox", "--disable-telemetry")
     assert agy.session_mode == "plan" and not agy.env
     assert agy.timeout_seconds < options.limits.tool_timeout
+    async with gateway_client(create_app(cli_service)) as client:
+        assert (await client.get("/ready")).json() == {"status": "ready"}
 
 
 @pytest.mark.parametrize(
     ("options", "reason"),
     [
+        ("model: null", "only named ACP routes"),
         ("model: echo\n  stream_tokens: 'yes'", "stream_tokens"),
         ("model: echo\n  limits: {max_model_calls: 0}", "max_model_calls"),
         ("model: echo\n  unknown: true", "unknown"),

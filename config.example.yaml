@@ -32,6 +32,8 @@ extensions:
   #     args: ["acp", "--sandbox", "--disable-telemetry"]
   #     description: Google Antigravity CLI（谷歌反重力），处理分析和规划任务。
   #     session_mode: plan
+  #     model: null
+  #     reasoning_effort: null
   #     timeout_seconds: 600
   #   cluster:
   #     command: ./examples/cluster-agent

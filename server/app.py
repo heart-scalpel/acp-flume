@@ -43,8 +43,12 @@ class Echo(BaseChatModel):
 @asynccontextmanager
 async def runtime(snapshot: ConfigSnapshot) -> AsyncIterator[RuntimeBundle]:
     options = Options.parse(snapshot.app, snapshot.settings)
+    factories = {name: agent_factory(DirectAgent(options, name)) for name in options.direct_agents(snapshot.app)}
+    spec = options.model
+    if spec is None:
+        yield RuntimeBundle(factories=factories, event_recorder=EventRecorder())
+        return
     async with AsyncExitStack() as stack:
-        spec = options.model
         model: BaseChatModel
         if spec == "echo":
             model = Echo()
@@ -67,11 +71,9 @@ async def runtime(snapshot: ConfigSnapshot) -> AsyncIterator[RuntimeBundle]:
             limits=options.limits,
             stream_tokens=options.stream_tokens,
         )
-        factories = {"default": agent_factory(agent)}
+        factories["default"] = agent_factory(agent)
         if snapshot.app.get_agent("acp"):
             factories["acp"] = agent_factory(delegator(model, options))
-        for name in options.direct_agents(snapshot.app):
-            factories[name] = agent_factory(DirectAgent(options, name))
         if insights := options.insights:
             client = await stack.enter_async_context(insights.client())
             factories["insights"] = agent_factory(researcher(model, client, insights.project_id))

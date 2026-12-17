@@ -45,7 +45,12 @@ def check(settings: Settings, *, local: bool) -> str:
             raise ValueError("make dev only migrates the Compose database. For your own database use make start")
         if redis.get_secret_value() != f"redis://127.0.0.1:{redis_port}/0":
             raise ValueError("make dev expects the Compose Redis. For your own Redis use make start")
-    mode = "echo" if options.model == "echo" else "Chat Completions"
+    if options.model is None:
+        mode = "ACP 直连"
+    elif options.model == "echo":
+        mode = "echo"
+    else:
+        mode = "Chat Completions"
     routes = ", ".join(agent.effective_route for agent in app.agents if agent.enabled)
     return f"配置有效  ·  {mode}  ·  {routes}  ·  http://127.0.0.1:{port}"
 
