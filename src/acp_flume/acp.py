@@ -29,6 +29,7 @@ from pydantic import (
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE = 128_000
+MAX_PROMPT_CHARS = 96_000
 # Each tuple starts with the ACP category, followed by IDs used when the category is omitted.
 _SELECTORS = {"model": ("model",), "reasoning_effort": ("thought_level", "reasoning_effort", "effort")}
 type AgentName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
@@ -237,10 +238,12 @@ class ACPConversation:
         self._timeout = timeout
         self._ready = True
 
-    async def prompt(self, prompt: str, *, on_text: Callable[[str], None] | None = None) -> str:
+    async def prompt(
+        self, prompt: str, *, on_text: Callable[[str], None] | None = None, max_input_chars: int = 16_000
+    ) -> str:
         if not self._ready:
             raise ToolException("ACP session is busy or interrupted")
-        if not prompt.strip() or len(prompt) > 16_000:
+        if not prompt.strip() or len(prompt) > min(max_input_chars, MAX_PROMPT_CHARS):
             raise ValueError("Invalid ACP prompt length")
         self._ready = False
         with _acp_errors():

@@ -62,6 +62,102 @@
   color: var(--secondary);
   flex-wrap: wrap;
 }
+.discussion .progress-note {
+  margin-left: auto;
+}
+.discussion .host-control,
+.discussion .reading-link {
+  font-size: 12px;
+  color: var(--secondary);
+  gap: 5px;
+}
+.discussion .reading-link {
+  margin-left: 5px;
+}
+.discussion .option-toggle .radio-check {
+  position: static;
+  border-radius: 4px;
+}
+.option-toggle[aria-pressed="true"] .radio-check {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--surface);
+}
+.option-toggle[aria-pressed="true"] {
+  color: var(--primary);
+}
+dialog[open]:has(> .reading-log) {
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100vw - 36px));
+  overflow-wrap: anywhere;
+}
+.reading-log {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 12px;
+}
+.reading-log h3 {
+  color: var(--secondary);
+  font-size: 13px;
+  margin: 18px 0 6px;
+}
+.reading-log h3:first-child {
+  margin-top: 0;
+}
+.reading-log .danger,
+dialog:has(> .reading-log) .hint .danger {
+  color: var(--danger);
+}
+.reading-record {
+  border-top: 1px solid var(--line);
+}
+.reading-record summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-height: 42px;
+}
+.reading-record summary::-webkit-details-marker {
+  display: none;
+}
+.reading-record summary:hover {
+  background: var(--canvas);
+}
+.reading-record summary:focus-visible {
+  outline-offset: -2px;
+}
+.reading-record[open] svg {
+  transform: rotate(90deg);
+}
+.reading-record strong {
+  font-weight: 550;
+  max-width: 45%;
+}
+.reading-record strong,
+.reading-record span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reading-record span {
+  flex: 1;
+  color: var(--secondary);
+}
+.reading-record time {
+  color: var(--muted);
+  font-size: 12px;
+}
+.reading-record div {
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  padding: 4px 0 16px;
+}
 .member-list {
   gap: 17px;
 }
@@ -133,9 +229,42 @@
   border-radius: 10px;
 }
 @media (max-width: 540px) {
-  .recipients .quiet {
+  .context-button span,
+  .discussion .recipients svg {
+    display: none;
+  }
+  .discussion .context-button {
+    width: 38px;
+    min-height: 42px;
+  }
+  .discussion .actions {
+    flex-wrap: wrap;
     gap: 4px;
-    padding-inline: 6px;
+  }
+  .discussion .actions .quiet {
+    padding-inline: 4px;
+    font-size: 12px;
+    gap: 4px;
+  }
+  .discussion .discuss-send {
+    padding-inline: 9px;
+    font-size: 12px;
+  }
+  .discussion .host-control {
+    margin-left: auto;
+  }
+  .discussion-progress .column {
+    gap: 4px;
+  }
+  .discussion .reading-link {
+    margin-left: 0;
+  }
+  .recipients {
+    gap: 1px;
+  }
+  .discussion .recipients .quiet {
+    gap: 4px;
+    padding-inline: 5px;
     font-size: 12px;
   }
   .discussion .footnote {
@@ -159,9 +288,13 @@
   }
 }
 @media (max-height: 480px) {
-  .discussion-progress,
+  .discussion-progress .member-list,
   .discussion .footnote {
     display: none;
+  }
+  .discussion-progress .column {
+    min-height: 36px;
+    padding-block: 0;
   }
   .discussion .compose-area {
     padding-block: 3px;

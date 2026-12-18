@@ -90,9 +90,11 @@ class Worker:
             if not isinstance(action, wire.Direct) or action.agent not in self.direct:
                 raise Problem(403, "route", "网关仅允许已启用的 ACP 直连路由。")
             return await self.direct[action.agent].invoke(action.question)
-        if isinstance(action, wire.Review):
+        if isinstance(action, wire.Review | wire.Discuss):
             if action.agent not in self.enabled:
                 raise Problem(422, "unknown_agent", "助手未启用。")
+            if isinstance(action, wire.Discuss):
+                return await self.pool.discuss(action.agent, action.text, preview)
             return await self.pool.run(action.agent, action.session, action.question, action.cold, preview)
         if isinstance(action, wire.Search):
             return await self.codex.list_threads(action.query, action.cursor)

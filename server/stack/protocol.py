@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints
 
-from acp_flume.acp import AgentName
+from acp_flume.acp import MAX_PROMPT_CHARS, AgentName
 from server.desk.models import ChatTurn, Contract, Delivery, Exchange, Failure, Id, Thread, Threads, Title, uid
 from server.desk.ports import Progress
 
@@ -26,6 +26,12 @@ class Review(Contract):
     session: Id
     question: Question
     cold: Question
+
+
+class Discuss(Contract):
+    op: Literal["discuss"] = "discuss"
+    agent: AgentName
+    text: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, pattern=r"\S", repr=False)
 
 
 class Direct(Contract):
@@ -119,6 +125,7 @@ class Cancel(Contract):
 
 type Operation = (
     Review
+    | Discuss
     | Direct
     | Search
     | Deliver

@@ -19,6 +19,7 @@ from .models import (
     Ask,
     Exchange,
     Failure,
+    HostCommand,
     Id,
     Note,
     OpenTopic,
@@ -60,9 +61,15 @@ def ready(client: httpx.Client) -> bool:
 
 
 def _connect(client: httpx.Client, port: int) -> None:
+    mode = os.getenv("FLUME_DESK_MODE", "auto")
+    if mode not in ("auto", "compose"):
+        raise RuntimeError("FLUME_DESK_MODE 只支持 auto 或 compose。")
+    selected = STACK_PORT.is_file() and STACK_PORT.read_text().strip() == str(port)
+    if mode == "compose" and not selected:
+        raise RuntimeError("技能仅连接已选的 Compose 工作台，请运行 make docker-up，调用技能时省略 --port。")
     if ready(client):
         return
-    if STACK_PORT.exists() and STACK_PORT.read_text().strip() == str(port):
+    if selected:
         raise RuntimeError("Compose 工作台未就绪，请运行 make docker-up。")
     if not (ROOT / "web/dist/index.html").is_file():
         raise RuntimeError(f"请先在 {ROOT} 运行 make web-build。")
@@ -136,6 +143,7 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
             source_thread=thread,
             members=args.members,
             title=args.title,
+            hosted=args.host,
             question=question,
             context=context,
         )
@@ -160,29 +168,53 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
                 epoch=len(topic.rounds),
                 question=question,
                 context=context,
+                change=args.change,
+                hosted=args.host,
             )
             topic = Topic.model_validate_json(_body(client.post(f"{path}/posts", json=note.model_dump())))
+        elif args.action == "host":
+            command = HostCommand(
+                id=args.request_id, epoch=len(topic.rounds), action=args.operation, source_thread=thread
+            )
+            topic = Topic.model_validate_json(_body(client.post(f"{path}/host", json=command.model_dump())))
     info = topic.info
+    current = topic.rounds[-1]
     result: dict[str, object] = {
         "url": topic_url(args.port, info.id),
         "topic_id": info.id,
         "round": len(topic.rounds),
         "chat": f"codex://threads/{info.thread.id}" if info.binding == "ready" and info.thread else None,
         "binding": info.binding,
-        "summary": topic.rounds[-1].summary.status,
+        "summary": current.summary.status,
+        "hosting": (
+            {
+                "paused": current.host.paused,
+                "invited": sum(1 for p in current.posts if p.stage and p.replies),
+                "limit": 2,
+            }
+            if current.host
+            else None
+        ),
+        "waiting": topic.waiting,
         "error": info.error,
     }
     if args.action == "topic":
-        current = topic.rounds[-1]
         result["posts"] = [p.model_dump(exclude={"request": {"context"}}) for p in current.posts]
         result["synthesis"] = next((t.answer for t in topic.dialogue if t.client_id == current.summary.id), None)
+        if args.history:
+            from .public_record import entries
+
+            result["history"] = [
+                {"reference": e.key, "time": e.when, "author": e.author, "kind": e.kind, "text": e.text}
+                for e in entries(topic)
+            ]
     else:
         result["request_id"] = args.request_id
     print(json.dumps(result, ensure_ascii=False))
 
 
 def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
-    if args.action in ("discuss", "topic", "post"):
+    if args.action in ("discuss", "topic", "post", "host"):
         _discussion(args, client, thread)
         return
     if args.action == "threads":
@@ -264,11 +296,17 @@ def main() -> None:
     discuss.add_argument("members", nargs="+")
     discuss.add_argument("--title")
     inspect = actions.add_parser("topic", help="Read the current round of a linked discussion")
-    post = actions.add_parser("post", help="Ask one member, Codex, or start another round with all")
-    post.add_argument("--to", required=True)
-    for cmd in (inspect, post):
+    inspect.add_argument("--history", action="store_true", help="Include the complete public transcript")
+    post = actions.add_parser("post", help="Publish to the room. Only named recipients answer.")
+    post.add_argument("--to", default="none", help="none, codex, a member, reviewers, or all (new round)")
+    post.add_argument("--change", action="store_true", help="Mark a change to the shared requirements")
+    host = actions.add_parser("host", help="Delegate two peer reviews, pause or resume the existing delegation")
+    host.add_argument("operation", choices=["start", "pause", "resume"])
+    for cmd in (inspect, post, host):
         cmd.add_argument("topic", nargs="?")
     for cmd in (discuss, post):
+        cmd.add_argument("--host", action="store_true", help="Ask Codex to host two peer reviews in a new round")
+    for cmd in (discuss, post, host):
         cmd.add_argument("--request-id", default=str(uuid4()))
     read = actions.add_parser("read", help="Latest associated exchanges, without the raw context field")
     read.add_argument("session")

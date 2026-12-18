@@ -33,6 +33,9 @@ class RemoteReviewers:
     def __init__(self, bridge: Bridge) -> None:
         self.bridge = bridge
 
+    async def discuss(self, agent: str, text: str, on_text: Callable[[str], None]) -> str:
+        return await self.bridge.call(wire.Discuss(agent=agent, text=text), _TEXT, preview=on_text)
+
     async def run(self, agent: str, session: str, question: str, cold: str, on_text: Callable[[str], None]) -> str:
         action = wire.Review(agent=agent, session=session, question=question, cold=cold)
         return await self.bridge.call(action, _TEXT, preview=on_text)

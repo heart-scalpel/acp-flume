@@ -134,10 +134,13 @@ def topic_url(port: int, key: str) -> str:
 class OpenTopic(Prompt):
     members: Annotated[list[AgentName], Field(min_length=2, max_length=6)]
     title: Title | None = None
+    hosted: bool = False
 
     @model_validator(mode="after")
     def distinct_members(self) -> Self:
-        if len(set(self.members)) != len(self.members) or {"all", "codex"}.intersection(self.members):
+        if len(set(self.members)) != len(self.members) or {"all", "codex", "none", "reviewers"}.intersection(
+            self.members
+        ):
             raise ValueError("Choose different ACP reviewers. Codex owns the synthesis.")
         return self
 
@@ -145,6 +148,21 @@ class OpenTopic(Prompt):
 class Note(Prompt):
     to: AgentName
     epoch: int = Field(ge=1)
+    change: bool = False
+    hosted: bool = False
+
+    @model_validator(mode="after")
+    def valid_invitation(self) -> Self:
+        if self.hosted and self.to != "all":
+            raise ValueError("Only a new round can request a new host plan")
+        return self
+
+
+class HostCommand(Contract):
+    id: Id
+    epoch: int = Field(ge=1)
+    source_thread: Id | None = None
+    action: Literal["start", "pause", "resume"]
 
 
 class Record(Contract):
@@ -175,17 +193,37 @@ class Reply(Record):
     updated_at: int
 
 
+class Reading(Contract):
+    """References into the public log, never another copy of participants' messages."""
+
+    included: list[str]
+    omitted: list[str]
+    scope: Id
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    characters: int = Field(ge=1)
+    prepared_at: int
+
+
 class Post(Record):
     request: Note
     created_at: int
     replies: list[Reply]
     dispatch: Dispatch | None = None
+    notice: SyncState = "skipped"
+    reading: Reading | None = None
+    stage: int = Field(default=0, ge=0, le=2)
+
+
+class Hosting(Record):
+    paused: bool = False
+    commands: list[HostCommand] = Field(default_factory=list)
 
 
 class Round(Record):
     posts: list[Post]
     brief: SyncState = "pending"
     summary: Dispatch = Field(default_factory=lambda: Dispatch(status="collecting"))
+    host: Hosting | None = None
 
 
 class ChatTurn(Contract):

@@ -14,7 +14,7 @@ function runSkill(thread: string, args: string[], input = ""): unknown {
     input,
     cwd: "../..",
     encoding: "utf8",
-    env: { ...process.env, CODEX_THREAD_ID: thread },
+    env: { ...process.env, CODEX_THREAD_ID: thread, FLUME_DESK_MODE: "auto" },
     stdio: ["pipe", "pipe", "pipe"],
   })
   return JSON.parse(result)
@@ -249,6 +249,8 @@ test("A discussion streams both reviewers, handles an interjection, mirrors the 
   await expect(chat).toHaveAttribute("href", /^codex:\/\/threads\//)
   const id = await chat.getAttribute("href")
   await expect(page.getByText("正在整理意见", { exact: true }).first()).toBeVisible()
+  await expect(page.getByText("全员可见 · 无人需要回答")).toBeVisible()
+  await page.getByRole("button", { name: "Codex", exact: true }).click()
   await input.fill("有没有遗漏？")
   await page.getByRole("button", { name: "发送给 Codex" }).click()
   const reopened = await page.context().newPage()
@@ -261,7 +263,7 @@ test("A discussion streams both reviewers, handles an interjection, mirrors the 
   await expect(page.getByText("已写入 Codex 上下文")).toHaveCount(2)
   await expect(page.locator(".prose").filter({ hasText: "有没有遗漏" })).toHaveCount(1)
   await input.fill("@unknown 看看引用")
-  await expect(page.getByRole("button", { name: "发送给 Codex" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "发布", exact: true })).toBeDisabled()
   await page.getByRole("button", { name: "引用", exact: true }).first().click()
   await expect(page.getByRole("dialog")).toBeVisible()
   await page.getByRole("button", { name: "取消" }).click()
@@ -286,6 +288,15 @@ test("A discussion streams both reviewers, handles an interjection, mirrors the 
   await expect(reopened.getByText("已写入 Codex 上下文")).toHaveCount(3, { timeout: 10000 })
   await expect(page.getByRole("heading", { name: "Codex 综合" })).toHaveCount(1)
   await expect(page.getByText("已写入 Codex 上下文").last()).toBeInViewport()
+  await page
+    .getByRole("button", { name: /回答依据/ })
+    .last()
+    .click()
+  const evidence = page.getByRole("dialog")
+  await expect(evidence.getByRole("heading", { name: "本次回答依据" })).toBeVisible()
+  await expect(evidence.getByText("Codex 综合", { exact: true })).toBeVisible()
+  await expect(evidence.getByText("Claude", { exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
   await page.screenshot({ path: testInfo.outputPath("discussion.png"), animations: "disabled" })
   await page.setViewportSize({ width: 375, height: 812 })
   await expect(chat).toBeVisible()
@@ -314,4 +325,53 @@ test("Start and continue the same discussion via the Codex skill", async ({ page
   await expect(page.getByText("已写入 Codex 上下文")).toHaveCount(3, { timeout: 10000 })
   await expect(page.getByRole("heading", { name: "Codex 综合" })).toHaveCount(1)
   await expect(page).toHaveURL(`/#topic/${request}`)
+})
+
+test("Public posts stay quiet while delegated reviews are paused, including in a new tab", async ({
+  page,
+}) => {
+  await page.goto("/#topic/new")
+  const input = page.getByRole("textbox", { name: "讨论消息" })
+  await page.getByRole("button", { name: "Codex 主持两轮互评", exact: true }).click()
+  await input.fill("live discussion")
+  await page.getByRole("button", { name: "发起讨论" }).click()
+  await page.getByRole("button", { name: "暂停主持" }).click()
+  await expect(page.getByText(/主持已暂停/)).toBeVisible()
+  const viewer = await page.context().newPage()
+  const issues = errors.get(page)
+  if (issues) watch(viewer, issues)
+  await viewer.goto(page.url())
+  await expect(viewer.getByText(/主持已暂停/)).toBeVisible()
+  await expect(page.getByText("已写入 Codex 上下文")).toHaveCount(2)
+  await input.fill("只确认清单，正文引用 @agy")
+  await page.getByRole("button", { name: "更新共同要求" }).click()
+  await page.getByRole("button", { name: "发布", exact: true }).click()
+  await expect(page.getByText("Web · 仅发布 · 更新共同要求")).toBeVisible()
+  await expect(page.getByText("依据此前的共同要求，后续已更新")).toHaveCount(2)
+  await expect(page.getByRole("article")).toHaveCount(2)
+  await viewer.getByRole("button", { name: "继续主持" }).click()
+  await expect(page.getByRole("heading", { name: "Codex 综合", exact: true })).toHaveCount(1, {
+    timeout: 30000,
+  })
+  await expect(page.getByRole("heading", { name: "Codex 主持", exact: true })).toHaveCount(2)
+  await expect(page.getByText("已写入 Codex 上下文")).toHaveCount(6)
+  await page.setViewportSize({ width: 375, height: 568 })
+  await page
+    .getByRole("button", { name: /回答依据/ })
+    .last()
+    .click()
+  const evidence = page.getByRole("dialog", { name: "本次回答依据" })
+  const reference = evidence.locator("details").last()
+  await reference.locator("summary").click()
+  await reference.locator("div").scrollIntoViewIfNeeded()
+  await expect(reference.locator("div")).toBeInViewport()
+  await expect(evidence.getByText(/展开条目可查看完整原文/)).toBeInViewport({ ratio: 1 })
+  const close = evidence.getByRole("button", { name: "关闭" })
+  await expect(close).toBeInViewport({ ratio: 1 })
+  await close.click()
+  await expect(evidence).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "仅发布", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  )
 })

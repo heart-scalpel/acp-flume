@@ -3,7 +3,20 @@
 import json
 from pathlib import Path
 
-from .models import Ask, Contract, Exchange, Failure, Note, OpenTopic, Return, Session, Threads, Topic, Workspace
+from .models import (
+    Ask,
+    Contract,
+    Exchange,
+    Failure,
+    HostCommand,
+    Note,
+    OpenTopic,
+    Return,
+    Session,
+    Threads,
+    Topic,
+    Workspace,
+)
 
 
 class Api(Contract):
@@ -17,6 +30,7 @@ class Api(Contract):
     topic: Topic
     open_topic: OpenTopic
     note: Note
+    host: HostCommand
 
 
 if __name__ == "__main__":

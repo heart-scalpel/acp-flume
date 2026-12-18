@@ -24,6 +24,7 @@ from .models import (
     Ask,
     Exchange,
     Failure,
+    HostCommand,
     Id,
     Note,
     OpenTopic,
@@ -155,6 +156,10 @@ def workspace_app(
     @app.post("/api/topics/{key}/retry", status_code=202)
     async def retry(key: Id) -> Topic:
         return desk.discussions.room(key).retry()
+
+    @app.post("/api/topics/{key}/host", status_code=202)
+    async def host(key: Id, request: HostCommand) -> Topic:
+        return desk.discussions.room(key).control(request)
 
     @app.post("/api/turns", status_code=202)
     async def ask(request: Ask) -> Exchange:

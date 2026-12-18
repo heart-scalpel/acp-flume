@@ -1,6 +1,6 @@
 import { QueryClient, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import type { Ask, Note, OpenTopic, Return } from "./contract"
+import type { Ask, HostCommand, Note, OpenTopic, Return } from "./contract"
 import {
   isExchange,
   isFailure,
@@ -21,7 +21,7 @@ export const queries = new QueryClient({
 async function request<T>(
   path: string,
   validate: (value: unknown) => value is T,
-  payload?: Ask | Return | OpenTopic | Note | null,
+  payload?: Ask | Return | OpenTopic | Note | HostCommand | null,
   signal?: AbortSignal,
 ): Promise<T> {
   const timeout = AbortSignal.timeout(25000)
@@ -51,6 +51,7 @@ export const api = {
     return request("topics", isTopic, start)
   },
   post: (id: string, note: Note) => request(`topics/${id}/posts`, isTopic, note),
+  host: (id: string, command: HostCommand) => request(`topics/${id}/host`, isTopic, command),
   retryTopic: (id: string) => request(`topics/${id}/retry`, isTopic, null),
   ask: (ask: Ask) => request("turns", isExchange, ask),
   cancel: (id: string) => request(`turns/${id}/cancel`, isExchange, null),

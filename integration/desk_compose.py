@@ -145,8 +145,18 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         assert len(final.posts[0].replies) == 2 and all(r.sync == "injected" for r in final.posts[0].replies)
         assert final.summary.turn_id == done.dialogue[-1].id and done.dialogue[-1].answer == "Flume OK"
         assert f"127.0.0.1:{port}/#topic/".encode() in local_model[-1]
+        # Replies can themselves contain quoted JSON and line breaks. Verify
+        # the decoded reference bodies actually received by the model.
+        injected = [
+            json.loads(part["text"].split("\n", 1)[1])
+            for item in json.loads(local_model[-1])["input"]
+            if item.get("role") == "assistant"
+            for part in item.get("content", [])
+            if part.get("text", "").startswith("ACP Flume · 第 ")
+        ]
         for reply in final.posts[0].replies:
-            assert local_model[-1].count(reply.text.encode()) == 1
+            assert sum(ref.get("原文") == reply.text and ref.get("助手") == reply.agent for ref in injected) == 1
+            assert "desktop-question" in reply.text and "web-question" in reply.text
 
         await asyncio.to_thread(
             subprocess.run,
@@ -159,6 +169,15 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         await asyncio.to_thread(_wait, port, api, None)
         restored = Topic.model_validate_json((await web.get(f"topics/{topic.info.id}")).content)
         assert restored.info.thread == done.info.thread and restored.dialogue == done.dialogue
+        question = {"id": uid(), "to": "agy", "question": "after restart", "epoch": 2}
+        assert (await web.post(posts, json=question)).status_code == 202
+        answered = await wait_topic(web, topic, lambda t: t.rounds[-1].posts[-1].replies[0].sync == "injected")
+        last = answered.rounds[-1].posts[-1]
+        assert last.reading and not last.reading.omitted and len(last.replies) == 1
+        assert last.replies[0].agent == "agy" and "综合" in last.replies[0].text
+        assert "c:" + done.dialogue[-1].id in last.reading.included
+        assert "a:" + final.posts[0].replies[0].id in last.reading.included
+        assert len(local_model) == 3 and answered.dialogue == done.dialogue
         assert Exchange.model_validate_json((await web.get(f"turns/{key}")).content).status == "cancelled"
         assert (await gateway.get(row_url)).json()["output"] == saved["output"]
         assert (await web.get("threads")).status_code == 200 and len(local_model) == 3

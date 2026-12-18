@@ -86,6 +86,13 @@ def main() -> None:
         if marker and (mode or effort_id):
             Path(marker).write_text("prompt received")
         task = request["params"]["prompt"][0]["text"]
+        if capture := os.getenv("TEST_PROMPTS"):
+            with Path(capture).open("a") as stream:
+                print(json.dumps(task, ensure_ascii=False), file=stream)
+            task = f"{Path(capture).stem} 的独立意见（@agy 仅为引用）"
+        elif task.startswith("ACP Flume 讨论成员："):
+            # The ordinary echo fixture recognizes its test verbs in the body.
+            task = task.split("\n\n", 1)[1]
         if task == "recall":
             task = last
         last = task

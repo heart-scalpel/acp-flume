@@ -1,10 +1,24 @@
 import { useMutation } from "@tanstack/react-query"
-import { ArrowUp, Check, ChevronRight, FileText, Plus, Quote, RefreshCw, RotateCw, X } from "lucide-react"
+import {
+  ArrowUp,
+  BookOpen,
+  Check,
+  ChevronRight,
+  FileText,
+  Pause,
+  Play,
+  Plus,
+  Quote,
+  RefreshCw,
+  RotateCw,
+  X,
+} from "lucide-react"
 import { type ReactNode, useRef, useState } from "react"
 import { api, refresh } from "./api"
 import { Flow } from "./Conversation"
-import type { Agent, Dispatch, Note, Reply, Topic, TopicInfo } from "./contract"
+import type { Agent, Dispatch, HostCommand, Note, Post, Reply, Topic, TopicInfo } from "./contract"
 import { ContextDialog } from "./Dialogs"
+import { ReadingDetails } from "./ReadingDetails"
 import { Prose, Timeline } from "./Transcript"
 import { AgentIcon, CopyButton, modeOf, nameOf, timeOf } from "./ui"
 
@@ -34,6 +48,8 @@ export type TopicDraft = {
   title: string
   members: string[]
   to: string
+  change: boolean
+  hosted: boolean
 }
 
 function Audience({
@@ -49,7 +65,7 @@ function Audience({
     <div className="welcome">
       <Flow />
       <h1>发起实时讨论</h1>
-      <p>助手分别回答，原文实时显示在这里。Codex 在新聊天里综合一次。</p>
+      <p>选中的助手分别回答，Codex 在绑定聊天里综合一次。讨论内容对全体成员可见。</p>
       <div className="choices">
         {agents.map((agent) => {
           const active = selected.includes(agent.name)
@@ -118,6 +134,7 @@ function Response({
   text,
   quote,
   reply,
+  evidence,
   children,
 }: {
   agent: string
@@ -126,6 +143,7 @@ function Response({
   text: string
   quote: QuoteText
   reply?: Reply
+  evidence?: ReactNode
   children?: ReactNode
 }) {
   const working = reply?.status === "running"
@@ -185,6 +203,7 @@ function Response({
                   }
                 </span>
               )}
+              {evidence}
             </div>
           </>
         )
@@ -203,20 +222,26 @@ function ThreadLog({
   quote: QuoteText
   retry: (request: Note, agent: string) => void
 }) {
+  const [inspect, setInspect] = useState<Post | null>(null)
+  const scope = topic.rounds
+    .flatMap((r) => r.posts)
+    .findLast((p) => p.request.change || p.request.to === "all")?.request.id
   const events: { time: number; key: string; body: ReactNode }[] = []
-  const jobs = new Map<string, "summary" | "post">()
+  const jobs = new Map<string, "summary" | "post" | "host">()
   const add = (time: number, key: string, body: ReactNode) => events.push({ time, key, body })
   for (const [index, round] of topic.rounds.entries()) {
     jobs.set(round.summary.id, "summary")
     for (const post of round.posts) {
       const note = post.request
-      const target = note.to === "all" ? "全体助手" : nameOf(note.to)
-      if (post.dispatch) jobs.set(post.dispatch.id, "post")
+      const target = note.to === "all" || note.to === "reviewers" ? "全体助手" : nameOf(note.to)
+      const label = note.to === "none" ? "仅发布" : `点名 ${target}`
+      const source = post.stage ? `主持 · 互评 ${post.stage}/2` : note.source_thread ? "Codex" : "Web"
+      if (post.dispatch) jobs.set(post.dispatch.id, post.stage ? "host" : "post")
       add(
         post.created_at,
         note.id,
         <>
-          {note.to === "all" && (
+          {post === round.posts[0] && (
             <div className="round-title">
               第 {index + 1} 轮 · {phases[round.summary.status]}
             </div>
@@ -225,7 +250,7 @@ function ThreadLog({
             text={note.question}
             context={note.context}
             when={post.created_at}
-            label={`${note.source_thread ? "Codex" : "Web"} · 发给 ${target}`}
+            label={`${source} · ${label}${note.change ? " · 更新共同要求" : ""}`}
           />
           {post.dispatch && post.dispatch.status !== "completed" && (
             <p className="delivery-note">
@@ -243,10 +268,25 @@ function ThreadLog({
             agent={reply.agent}
             title={nameOf(reply.agent)}
             reply={reply}
+            evidence={
+              post.reading &&
+              reply.status === "completed" && (
+                <button type="button" className="quiet small reading-link" onClick={() => setInspect(post)}>
+                  <BookOpen size={13} aria-hidden="true" />
+                  回答依据 · {post.reading.included.length} 条
+                  {post.reading.omitted.length > 0 && (
+                    <span className="danger">另 {post.reading.omitted.length} 条未附</span>
+                  )}
+                </button>
+              )
+            }
             when={reply.updated_at}
             text={reply.text}
             quote={quote}
           >
+            {post.reading && reply.status === "completed" && post.reading.scope !== scope && (
+              <small>依据此前的共同要求，后续已更新</small>
+            )}
             {reply.status === "cancelled" && <small>已结束旧需求，回复不再参与综合</small>}
             {reply.status === "failed" && (
               <div className="interrupted">
@@ -280,7 +320,7 @@ function ThreadLog({
         turn.id,
         <Response
           agent="codex"
-          title={job === "summary" ? "Codex 综合" : "Codex"}
+          title={job === "summary" ? "Codex 综合" : job === "host" ? "Codex 主持" : "Codex"}
           text={turn.answer}
           when={stamp}
           quote={quote}
@@ -295,23 +335,39 @@ function ThreadLog({
     }
   }
   return (
-    <Timeline>
-      {events
-        .sort((a, b) => a.time - b.time)
-        .map((item) => (
-          <div className="discussion-event" key={item.key}>
-            {item.body}
-          </div>
-        ))}
-    </Timeline>
+    <>
+      <Timeline>
+        {events
+          .sort((a, b) => a.time - b.time)
+          .map((item) => (
+            <div className="discussion-event" key={item.key}>
+              {item.body}
+            </div>
+          ))}
+      </Timeline>
+      {inspect && <ReadingDetails topic={topic} post={inspect} close={() => setInspect(null)} />}
+    </>
   )
 }
 
-function Progress({ topic }: { topic: Topic }) {
+function Progress({
+  topic,
+  disabled,
+  control,
+}: {
+  topic: Topic
+  disabled: boolean
+  control: (action: HostCommand["action"]) => void
+}) {
   const round = topic.rounds.at(-1)
   const replies = round?.posts.flatMap((post) => post.replies) ?? []
   const done = replies.filter((reply) => reply.status === "completed").length
   const missed = replies.filter((reply) => reply.status === "failed" || reply.status === "cancelled").length
+  const hosting = round?.host && round.summary.status === "collecting"
+  const paused = round?.host?.paused
+  const invited = round?.posts.filter((p) => p.stage && p.replies.length > 0).length ?? 0
+  const canStart =
+    round?.summary.status === "completed" || (!round?.host && round?.summary.status === "collecting")
   return (
     <div className="discussion-progress">
       <div className="column">
@@ -323,15 +379,32 @@ function Progress({ topic }: { topic: Topic }) {
             </span>
           ))}
         </div>
-        <div className="progress-note" role="status">
+        <div className="progress-note" role="status" aria-atomic="true">
           <span>
             {done}/{replies.length} 已回复{missed > 0 && ` · ${missed} 缺席`}
           </span>
-          {!topic.info.error && ["collecting", "sending", "running", "queued"].includes(topic.info.state) && (
-            <span className="spinner" />
-          )}
-          <span>{topicState(topic.info)}</span>
+          {!topic.info.error &&
+            !paused &&
+            ["collecting", "sending", "running", "queued"].includes(topic.info.state) && (
+              <span className="spinner" />
+            )}
+          <span>
+            {hosting && !topic.info.error
+              ? `${paused ? "主持已暂停" : "Codex 主持"} · 互评 ${invited}/2`
+              : topicState(topic.info)}
+          </span>
         </div>
+        {(hosting || canStart) && (
+          <button
+            type="button"
+            className="quiet host-control"
+            disabled={disabled}
+            onClick={() => control(hosting ? (paused ? "resume" : "pause") : "start")}
+          >
+            {hosting && !paused ? <Pause size={14} /> : <Play size={14} />}
+            {hosting ? (paused ? "继续主持" : "暂停主持") : "请 Codex 主持两轮互评"}
+          </button>
+        )}
       </div>
     </div>
   )
@@ -350,7 +423,7 @@ export function Discussion({
   drafts: Map<string, TopicDraft>
   openTopic: (key: string) => void
 }) {
-  const available = agents.filter((agent) => agent.name !== "codex" && agent.name !== "all")
+  const available = agents.filter((agent) => !["codex", "all", "none", "reviewers"].includes(agent.name))
   const key = topic?.info.id ?? ""
   const [draft, setDraft] = useState<TopicDraft>(
     () =>
@@ -359,7 +432,9 @@ export function Discussion({
         question: "",
         context: "",
         title: "",
-        to: "codex",
+        to: "none",
+        change: false,
+        hosted: false,
         members: topic?.info.members ?? available.slice(0, 2).map((agent) => agent.name),
       },
   )
@@ -374,8 +449,19 @@ export function Discussion({
     mutationFn: (data: TopicDraft) => {
       const fields = { id: data.id, question: data.question.trim(), context: data.context }
       return topic
-        ? api.post(key, { ...fields, to: data.to, epoch: topic.rounds.length })
-        : api.discuss({ ...fields, members: data.members, title: data.title.trim() || null })
+        ? api.post(key, {
+            ...fields,
+            to: data.to,
+            epoch: topic.rounds.length,
+            change: data.change && data.to !== "all",
+            hosted: data.to === "all" && data.hosted,
+          })
+        : api.discuss({
+            ...fields,
+            members: data.members,
+            title: data.title.trim() || null,
+            hosted: data.hosted,
+          })
     },
     onSuccess: (result, sent) => {
       if (sent.id === draft.id) {
@@ -385,13 +471,19 @@ export function Discussion({
           question: "",
           context: "",
           id: crypto.randomUUID(),
-          to: draft.to === "all" ? "codex" : draft.to,
+          to: "none",
+          hosted: false,
+          change: false,
         })
       }
       refresh()
       if (!topic) openTopic(result.info.id)
       else input.current?.focus()
     },
+  })
+  const host = useMutation({
+    mutationFn: (command: HostCommand) => api.host(key, command),
+    onSuccess: refresh,
   })
   const sync = useMutation({ mutationFn: api.retryTopic, onSuccess: refresh })
   const tooLong = draft.question.length + draft.context.length > 15000
@@ -400,6 +492,7 @@ export function Discussion({
   const ready = !offline && !send.isPending && draft.question.trim() && !tooLong && enough && !unresolved
   const revise = Boolean(topic && draft.to === "all")
   const error =
+    host.error?.message ??
     send.error?.message ??
     sync.error?.message ??
     topic?.info.error ??
@@ -435,7 +528,11 @@ export function Discussion({
     <div className={topic ? "conversation discussion" : "conversation discussion blank"}>
       {topic && (
         <>
-          <Progress topic={topic} />
+          <Progress
+            topic={topic}
+            disabled={offline || host.isPending || send.isPending}
+            control={(action) => host.mutate({ id: crypto.randomUUID(), epoch: topic.rounds.length, action })}
+          />
           {topic.waiting && (
             <p className="sync-wait" role="status">
               {topic.waiting}
@@ -471,12 +568,13 @@ export function Discussion({
                 重新核对
               </button>
             )}
-            {(send.error || sync.error) && (
+            {(send.error || sync.error || host.error) && (
               <button
                 type="button"
                 className="icon"
                 aria-label="关闭提示"
                 onClick={() => {
+                  host.reset()
                   send.reset()
                   sync.reset()
                 }}
@@ -487,19 +585,23 @@ export function Discussion({
           </div>
         )}
         {topic && (
-          <fieldset className="recipients" aria-label="发送给" disabled={send.isPending}>
-            {["codex", ...draft.members, "all"].map((member) => (
+          <fieldset className="recipients" aria-label="点名回答" disabled={send.isPending}>
+            {["none", "codex", ...draft.members, "reviewers", "all"].map((member) => (
               <button
                 key={member}
                 type="button"
                 className="quiet"
                 aria-pressed={draft.to === member}
                 onClick={() => {
-                  update({ to: member })
+                  update({ to: member, hosted: false, change: member === "all" ? false : draft.change })
                   input.current?.focus()
                 }}
               >
-                {member === "all" ? (
+                {member === "none" ? (
+                  "仅发布"
+                ) : member === "reviewers" ? (
+                  "全体助手"
+                ) : member === "all" ? (
                   <>
                     <RotateCw size={14} />
                     新一轮
@@ -553,10 +655,12 @@ export function Discussion({
               const mention = topic ? /^@([\w.-]+)\s/i.exec(text) : null
               const member =
                 mention &&
-                ["codex", ...draft.members].find((n) => n.toLowerCase() === mention[1]?.toLowerCase())
+                (mention[1]?.toLowerCase() === "all"
+                  ? "reviewers"
+                  : ["codex", ...draft.members].find((n) => n.toLowerCase() === mention[1]?.toLowerCase()))
               update(
                 member && mention
-                  ? { to: member, question: text.slice(mention[0].length) }
+                  ? { to: member, hosted: false, question: text.slice(mention[0].length) }
                   : { question: text },
               )
             }}
@@ -576,17 +680,55 @@ export function Discussion({
                 ? "描述需要一起评审的问题…"
                 : revise
                   ? "写下新需求，发给所有助手…"
-                  : `向 ${nameOf(draft.to)} 提问，或输入 @ 切换助手…`
+                  : draft.to === "none"
+                    ? "发布到讨论区，输入 @ 点名回答…"
+                    : draft.to === "reviewers"
+                      ? "向全体助手提问…"
+                      : `向 ${nameOf(draft.to)} 提问…`
             }
           />
           <div className="actions">
-            <button type="button" className="quiet" onClick={() => setEditing(draft.context)}>
+            <button
+              type="button"
+              className="quiet context-button"
+              aria-label={draft.context ? "编辑上下文" : "补充上下文"}
+              onClick={() => setEditing(draft.context)}
+            >
               <Plus size={16} />
-              {draft.context ? "编辑上下文" : "补充上下文"}
+              <span>{draft.context ? "编辑上下文" : "补充上下文"}</span>
             </button>
+            {!topic || revise ? (
+              <button
+                type="button"
+                className="quiet option-toggle"
+                aria-pressed={draft.hosted}
+                onClick={() => update({ hosted: !draft.hosted })}
+              >
+                <span className="radio-check">{draft.hosted && <Check size={11} />}</span>
+                Codex 主持两轮互评
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="quiet option-toggle"
+                aria-pressed={draft.change}
+                onClick={() => update({ change: !draft.change })}
+              >
+                <span className="radio-check">{draft.change && <Check size={11} />}</span>
+                更新共同要求
+              </button>
+            )}
             <button type="button" className="primary discuss-send" disabled={!ready} onClick={submit}>
               {send.isPending ? <span className="spinner" /> : <ArrowUp size={16} />}
-              {!topic ? "发起讨论" : revise ? "开始新一轮" : `发送给 ${nameOf(draft.to)}`}
+              {!topic
+                ? "发起讨论"
+                : revise
+                  ? "开始新一轮"
+                  : draft.to === "none"
+                    ? "发布"
+                    : draft.to === "reviewers"
+                      ? "邀请全体"
+                      : `发送给 ${nameOf(draft.to)}`}
             </button>
           </div>
         </div>
@@ -599,12 +741,16 @@ export function Discussion({
                 : unresolved
                   ? "请在 @ 后输入本轮成员名并加空格，或移除 @ 直接选人"
                   : !topic
-                    ? "仅共享问题和所附上下文，绑定聊天中的问答将同步到这里"
+                    ? draft.hosted
+                      ? "先独立回答，再互评两轮，最后综合一次。可随时暂停主持。"
+                      : "讨论区和绑定聊天中的发言、附件与回复将共享给成员"
                     : revise
-                      ? "结束上一轮，将新需求发给全体助手，沿用绑定聊天"
-                      : draft.to === "codex"
-                        ? "只与 Codex 对话，不转发给其他助手"
-                        : `仅发给 ${nameOf(draft.to)}，回复将静默写入 Codex`}
+                      ? "结束上一轮，点名全体助手重新评审，沿用绑定聊天"
+                      : draft.to === "none"
+                        ? "全员可见 · 无人需要回答"
+                        : draft.to === "reviewers"
+                          ? "全员可见 · 所有评审助手回答，Codex 不自动综合"
+                          : `全员可见 · 仅 ${nameOf(draft.to)} 回答`}
           </span>
           <span className="keys">Enter 发送 · Shift + Enter 换行</span>
         </div>

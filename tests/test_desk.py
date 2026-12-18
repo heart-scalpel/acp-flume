@@ -268,7 +268,7 @@ async def test_parallel_web_replies_stay_in_their_own_codex_queues(client: httpx
             assert ("#B" if label == "A" else "#A") not in text
 
 
-async def discussion(client: httpx.AsyncClient, question: str = "live discussion", **fields: str) -> Topic:
+async def discussion(client: httpx.AsyncClient, question: str = "live discussion", **fields: str | bool) -> Topic:
     data = {"id": uid(), "members": ["claude", "agy"], "question": question, **fields}
     response = await client.post("topics", json=data)
     assert response.status_code == 202, response.text
@@ -337,7 +337,14 @@ async def test_discussion_interjections_and_exactly_one_synthesis(client: httpx.
     assert all(r.sync == "injected" for p in done.rounds[0].posts for r in p.replies)
     assert len(done.rounds[0].posts) == 3
     assert done.rounds[0].posts[-1].replies[0].agent == "agy"
-    assert methods(tmp_path).count("thread/start") == 1 and methods(tmp_path).count("thread/inject_items") == 4
+    # The extra silent item is the directed public question with its attachment.
+    assert methods(tmp_path).count("thread/start") == 1 and methods(tmp_path).count("thread/inject_items") == 5
+    references = [
+        json.loads(line)["params"]["items"][0]["content"][0]["text"]
+        for line in (tmp_path / "topic-log.jsonl").read_text().splitlines()
+        if json.loads(line)["method"] == "thread/inject_items"
+    ]
+    assert any("摘选" in ref and "只问你" in ref for ref in references)
     queued = [json.loads(m)["params"] for m in (tmp_path / "received.jsonl").read_text().splitlines()]
     assert len(queued) == 2 and all(q["threadId"] == CREATED for q in queued)
     assert "查看实时讨论" in queued[-1]["input"][0]["text"]

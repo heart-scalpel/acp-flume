@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
-from acp_flume.acp import ACPConversation, open_conversation
+from acp_flume.acp import MAX_PROMPT_CHARS, ACPConversation, open_conversation
 from server.config import Options
 
 from .models import Exchange
@@ -60,6 +60,19 @@ class Conversations:
         for key in list(self.idle):
             self._expire(key)
         await asyncio.gather(*self.closing)
+
+    async def discuss(self, agent: str, text: str, on_text: Callable[[str], None]) -> str:
+        # The public log is the entire conversation. An idle private ACP session
+        # would add history that another reviewer (or a cold start) never saw.
+        spec = self.options.acp_agents[agent]
+        limits = self.options.limits
+        async with (
+            asyncio.timeout(min(spec.timeout_seconds, limits.tool_timeout)),
+            self.slots[agent],
+            self.capacity,
+            open_conversation(spec, max_chars=limits.max_tool_chars) as conversation,
+        ):
+            return await conversation.prompt(text, on_text=on_text, max_input_chars=MAX_PROMPT_CHARS)
 
     async def run(self, agent: str, session: str, question: str, cold: str, on_text: Callable[[str], None]) -> str:
         spec = self.options.acp_agents[agent]

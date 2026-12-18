@@ -1,11 +1,39 @@
 """Validate first-run configuration without relying on a developer's CLI installations."""
 
+import socket
 import sys
 from pathlib import Path
 
 import pytest
 
-from server.desk import setup
+from server.desk import client, setup
+
+
+@pytest.mark.parametrize(
+    ("mode", "selection", "message"),
+    [
+        ("compose", "missing", "make docker-up"),
+        ("compose", "other", "省略 --port"),
+        ("compose", "same", "工作台未就绪"),
+        ("invalid", "missing", "FLUME_DESK_MODE"),
+        ("auto", "missing", "make web-build"),
+        ("auto", "same", "工作台未就绪"),
+    ],
+)
+def test_skill_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, selection: str, message: str
+) -> None:
+    monkeypatch.setattr(client, "ROOT", tmp_path)
+    monkeypatch.setattr(client, "STACK_PORT", tmp_path / "desk.port")
+    monkeypatch.setenv("FLUME_DESK_MODE", mode)
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    if selection != "missing":
+        client.STACK_PORT.write_text(str(port if selection == "same" else 2028))
+    with client.local_client(port) as http, pytest.raises(RuntimeError, match=message):
+        client._connect(http, port)
+    assert not (tmp_path / ".local/desk").exists()
 
 
 @pytest.fixture
