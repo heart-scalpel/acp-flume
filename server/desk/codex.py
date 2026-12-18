@@ -241,11 +241,19 @@ class Rpc:
             raise
         return True
 
-    async def enqueue(self, thread_id: str, key: str, text: str) -> str:
+    async def enqueue(self, thread_id: str, key: str, text: str, *, references: str = "") -> str:
+        item: dict[str, object] = {"type": "text", "text": text + references}
+        if references:
+            # Codex display spans use UTF-8 offsets. The model receives the complete text.
+            start = len(text.encode())
+            item["text_elements"] = [
+                {
+                    "byteRange": {"start": start, "end": start + len(references.encode())},
+                    "placeholder": "[Flume 公开讨论原文]",
+                }
+            ]
         receipt = _Queued.model_validate(
-            await self.call(
-                "thread/queue/add", threadId=thread_id, clientUserMessageId=key, input=[{"type": "text", "text": text}]
-            )
+            await self.call("thread/queue/add", threadId=thread_id, clientUserMessageId=key, input=[item])
         ).queuedSubmission
         if receipt.clientUserMessageId != key:
             raise ConnectionError("Codex queue acknowledgement mismatch")

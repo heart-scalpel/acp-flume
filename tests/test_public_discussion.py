@@ -37,6 +37,7 @@ def prompts(root: Path, name: str) -> list[str]:
         if text != "private-never-share":
             role, text = text.split("\n\n", 1)
             assert role.startswith(f"ACP Flume 讨论成员：{name}。") and "代写" in role
+            assert "用户没有另定格式" in role and "加粗一句能独立看懂的重点" in role
         received.append(text)
     return received
 
@@ -48,6 +49,62 @@ async def publish(web: httpx.AsyncClient, topic: Topic, to: str, text: str, **kw
     return Topic.model_validate_json(response.content)
 
 
+async def test_open_chat_matches_originals_after_a_lost_ack_and_preserves_late_replies(tmp_path: Path) -> None:
+    options = reviewers(tmp_path)
+    async with serve(tmp_path, options) as web:
+        topic = await discussion(web, "先完成常规综合")
+        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        assert done.info.thread
+        (tmp_path / f"{done.info.thread.id}.open").touch()
+        (tmp_path / "drop-queue").touch()
+        await publish(web, done, "all", "只读本轮公开原文", context="第二轮简报")
+        final = await wait_topic(web, topic, lambda t: len(t.rounds) == 2 and t.info.state == "completed")
+        rnd = final.rounds[-1]
+        assert not final.info.error and not final.waiting and len(final.dialogue) == 2
+        assert rnd.summary.bundle and rnd.brief == "attached"
+        assert all(reply.sync == "attached" for reply in rnd.posts[0].replies)
+        assert "先完成常规综合" not in final.dialogue[-1].question
+        received = json.loads((tmp_path / "received.jsonl").read_text().splitlines()[-1])
+        item = received["params"]["input"][0]
+        span = item["text_elements"][0]["byteRange"]
+        raw = item["text"].encode()
+        assert span["end"] == len(raw)
+        assert "第二轮简报" in raw[span["start"] :].decode()
+        assert "第二轮简报" not in raw[: span["start"]].decode()
+        await publish(web, final, "agy", "晚到的追问")
+        late = await wait_topic(
+            web, topic, lambda t: bool(t.waiting) and t.rounds[-1].posts[-1].replies[0].status == "completed"
+        )
+        assert late.rounds[-1].posts[-1].replies[0].sync == "pending"
+        assert methods(tmp_path).count("thread/queue/add") == 2
+        (tmp_path / "drop-queue").unlink()
+        await publish(web, final, "codex", "请看最后一条")
+        interjected = await wait_topic(web, topic, lambda t: len(t.dialogue) == 3)
+        assert interjected.rounds[-1].posts[-2].replies[0].sync == "attached"
+        assert "晚到的追问" in interjected.dialogue[-1].question
+        assert "第二轮简报" not in interjected.dialogue[-1].question
+        assert interjected.rounds[-1].summary.turn_id == rnd.summary.turn_id
+    async with serve(tmp_path, options) as web:
+        restored = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        assert len(restored.dialogue) == 3 and not restored.waiting
+    assert methods(tmp_path).count("thread/queue/add") == 3
+
+
+async def test_edited_desktop_queue_never_confirms_missing_originals(tmp_path: Path) -> None:
+    async with serve(tmp_path, reviewers(tmp_path)) as web:
+        topic = await discussion(web, "第一轮")
+        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        assert done.info.thread
+        (tmp_path / f"{done.info.thread.id}.open").touch()
+        (tmp_path / "edit-queue").touch()
+        await publish(web, done, "all", "第二轮")
+        mismatch = await wait_topic(web, topic, lambda t: bool(t.info.error))
+        assert mismatch.info.state == "failed" and mismatch.rounds[-1].brief == "unknown"
+        assert all(r.sync == "unknown" for r in mismatch.rounds[-1].posts[0].replies)
+        assert (await web.post(f"topics/{topic.info.id}/retry")).status_code == 409
+        assert methods(tmp_path).count("thread/queue/add") == 2
+
+
 async def test_same_public_input_no_private_data_no_uninvited_reply(tmp_path: Path) -> None:
     options = reviewers(tmp_path)
     async with serve(tmp_path, options) as web:
@@ -56,6 +113,9 @@ async def test_same_public_input_no_private_data_no_uninvited_reply(tmp_path: Pa
         topic = await discussion(web, "共同问题", context="最初的共同简报", source_thread=ORIGIN)
         done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
         assert len(done.dialogue) == 1
+        log = [json.loads(line) for line in (tmp_path / "topic-log.jsonl").read_text().splitlines()]
+        summary = next(row["params"]["input"][0]["text"] for row in log if row["method"] == "thread/queue/add")
+        assert "加粗一句能独立看懂的结论" in summary and "120 字内" in summary
         await publish(web, done, "none", "范围改为只确认清单。引用 @claude", change=True)
         quiet = await wait_topic(web, topic, lambda t: t.rounds[0].posts[-1].notice == "injected")
         note = quiet.rounds[0].posts[-1]

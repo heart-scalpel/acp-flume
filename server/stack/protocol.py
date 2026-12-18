@@ -2,10 +2,22 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, field_validator
 
 from acp_flume.acp import MAX_PROMPT_CHARS, AgentName
-from server.desk.models import ChatTurn, Contract, Delivery, Exchange, Failure, Id, Thread, Threads, Title, uid
+from server.desk.models import (
+    MAX_REFERENCE_BYTES,
+    ChatTurn,
+    Contract,
+    Delivery,
+    Exchange,
+    Failure,
+    Id,
+    Thread,
+    Threads,
+    Title,
+    uid,
+)
 from server.desk.ports import Progress
 
 LIMIT = 8 * 1024 * 1024
@@ -97,6 +109,14 @@ class Enqueue(Bound):
     op: Literal["enqueue"] = "enqueue"
     key: Id
     text: str = Field(min_length=1, max_length=32_000, repr=False)
+    references: str = Field(default="", max_length=MAX_REFERENCE_BYTES, repr=False)
+
+    @field_validator("references")
+    @classmethod
+    def bounded_references(cls, value: str) -> str:
+        if len(value.encode()) > MAX_REFERENCE_BYTES:
+            raise ValueError("References exceed the queue payload limit")
+        return value
 
 
 class Start(Bound):

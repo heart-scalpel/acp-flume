@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from acp_flume.acp import AgentName
 
 DEFAULT_PORT = 2028
+MAX_REFERENCE_BYTES = 900_000
 READY: dict[str, str | int] = {"service": "acp-flume", "version": 1}
 
 type Id = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")]
@@ -169,10 +170,18 @@ class Record(Contract):
     model_config = ConfigDict(frozen=False, validate_assignment=True, json_schema_serialization_defaults_required=True)
 
 
-type SyncState = Literal["pending", "injecting", "injected", "failed", "unknown", "skipped"]
+type SyncState = Literal["pending", "injecting", "injected", "attached", "failed", "unknown", "skipped"]
 type DispatchState = Literal[
     "collecting", "pending", "sending", "queued", "running", "completed", "failed", "unknown", "superseded", "empty"
 ]
+
+
+class Bundle(Contract):
+    """IDs of the public records attached to one queued prompt, and the digest of that prompt."""
+
+    questions: list[Id]
+    replies: list[Id]
+    digest: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class Dispatch(Record):
@@ -181,6 +190,7 @@ class Dispatch(Record):
     receipt: str | None = None
     turn_id: str | None = None
     error: str | None = None
+    bundle: Bundle | None = None
 
 
 class Reply(Record):
@@ -244,6 +254,7 @@ class TopicInfo(Record):
     thread: Thread | None = None
     binding: Literal["pending", "creating", "ready", "failed", "unknown"] = "pending"
     state: DispatchState = "collecting"
+    preparation: Literal["paused", "ready"] | None = None
     updated_at: int
     error: str | None = None
 

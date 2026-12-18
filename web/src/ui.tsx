@@ -4,6 +4,18 @@ import type { Agent } from "./contract"
 
 const names: Record<string, string> = { claude: "Claude", agy: "agy", codex: "Codex" }
 
+export function useMedia(condition: string) {
+  const [matches, set] = useState(() => matchMedia(condition).matches)
+  useEffect(() => {
+    const query = matchMedia(condition)
+    const change = () => set(query.matches)
+    change()
+    query.addEventListener("change", change)
+    return () => query.removeEventListener("change", change)
+  }, [condition])
+  return matches
+}
+
 export function nameOf(agent: string) {
   return Object.hasOwn(names, agent) ? (names[agent] ?? agent) : agent
 }

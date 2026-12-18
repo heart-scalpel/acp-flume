@@ -212,6 +212,8 @@ async def test_discussion_two_way_native_history_while_reviewers_run(local_model
             )
             assert mirrored.dialogue[0].question == "native-interjection" and mirrored.dialogue[0].answer == "Flume OK"
             assert len(local_model) == 1 and mirrored.info.state == "collecting"
+            public = {"to": "none", "id": uid(), "question": "公开说明 🐈", "epoch": 1}
+            assert (await client.post(path, json=public)).status_code == 202
             web = {"to": "codex", "id": uid(), "question": "web-interjection", "epoch": 1}
             for _ in range(2):
                 assert (await client.post(path, json=web)).status_code == 202
@@ -222,24 +224,108 @@ async def test_discussion_two_way_native_history_while_reviewers_run(local_model
             # Leave the active writer in charge of draining the Web entry.
             await wait_topic(client, topic, lambda t: len(t.dialogue) == 2 and t.dialogue[-1].status == "completed")
             assert len(local_model) == 2 and b"web-interjection" in local_model[-1]
+            assert local_model[-1].count("公开说明 🐈".encode()) == 1
             revision = {"to": "all", "id": uid(), "question": "final-brief", "epoch": 1}
             assert (await client.post(path, json=revision)).status_code == 202
-            blocked = await wait_topic(
-                client,
-                topic,
-                lambda t: t.waiting is not None and all(r.status == "completed" for r in t.rounds[-1].posts[0].replies),
+            # The writer stays open until the summary AND its inputs are confirmed.
+            done = await wait_topic(client, topic, lambda t: t.info.state == "completed")
+            assert done.info.thread == started.info.thread and not done.waiting
+            assert done.rounds[0].posts[1].notice == "attached"
+            assert len(local_model) == 3 and len(done.dialogue) == 3
+            rnd = done.rounds[-1]
+            assert rnd.summary.turn_id == done.dialogue[-1].id
+            assert done.dialogue[-1].answer == "Flume OK" and rnd.brief == "attached"
+            assert rnd.summary.bundle and rnd.summary.bundle.questions == [revision["id"]]
+            assert all(reply.sync == "attached" for reply in rnd.posts[0].replies)
+            body = json.loads(local_model[-1])["input"][-1]["content"][0]["text"]
+            assert body == done.dialogue[-1].question
+            items = [json.loads(line) for line in body.splitlines() if line.startswith("{")]
+            assert items[0]["原文"] == "final-brief" and len(items) == 3
+            for reply in rnd.posts[0].replies:
+                assert sum(i["来源"] == reply.agent and i["原文"] == reply.text for i in items) == 1
+            async with codex.connect() as check:
+                assert not await check.resume(tid)
+                assert not await check.queued(tid)
+                assert len(await check.history(tid)) == 3
+
+
+async def test_open_desktop_recovers_one_bundle_with_four_replies(local_model: list[bytes], tmp_path: Path) -> None:
+    """A restart must finish a blocked discussion, even with no Web tab open."""
+    from server.desk.service import Desk
+    from tests.desk_server import peers
+
+    codex = Codex()
+    database = tmp_path / "blocked.sqlite3"
+    members = ["claude", "agy"]
+    async with asyncio.timeout(45), codex.connect() as desktop:
+        thread = await desktop.create("Open desktop", None)
+        await desktop.rename(thread)
+        posts = [
+            Post(
+                request=Note(id=uid(), epoch=1, question=question, to="reviewers" if i else "all"),
+                notice="pending" if i else "skipped",
+                created_at=10 * i + 1,
+                replies=[
+                    Reply(
+                        agent=name,
+                        status="completed",
+                        text=f"{name} 的第 {i} 条回复\n" + ('含 "引号" 和表情 🌤️' if i else "原文" * 8_100),
+                        updated_at=10 * i + 2,
+                    )
+                    for name in members
+                ],
             )
-            assert not blocked.info.error and len(local_model) == 2
-            assert all(r.sync == "pending" for r in blocked.rounds[-1].posts[0].replies)
-        done = await wait_topic(client, topic, lambda t: t.info.state == "completed")
-        assert done.info.thread == started.info.thread
-        assert len(local_model) == 3 and len(done.dialogue) == 3
-        assert done.rounds[-1].summary.turn_id == done.dialogue[-1].id
-        assert done.dialogue[-1].answer == "Flume OK" and b"final-brief" in local_model[-1]
-        assert all(reply.sync == "injected" for reply in done.rounds[-1].posts[0].replies)
-        async with codex.connect() as check:
-            assert not await check.queued(tid)
-            assert len(await check.history(tid)) == 3
+            for i, question in enumerate(["高亮阅读", "卡住了吗？"])
+        ]
+        info = TopicInfo(
+            id=uid(), members=members, origin=None, title=thread.title, thread=thread, binding="ready", updated_at=now()
+        )
+        original = Topic(info=info, rounds=[Round(posts=posts)])
+        store = Store(database)
+        try:
+            store.save_topic(original)
+        finally:
+            store.close()
+        desk = Desk.local(peers(), {}, Store(database), codex)
+        try:
+            room = desk.discussions.room(info.id)
+            while room.topic.info.state != "queued":
+                assert not room.topic.info.error
+                await asyncio.sleep(0.05)
+            pending = room.topic.rounds[0]
+            assert pending.summary.receipt and pending.summary.bundle and pending.brief == "pending"
+            assert len(pending.summary.bundle.replies) == 4
+            assert all(r.sync == "pending" for p in pending.posts for r in p.replies)
+            # Lose Flume after queue/add, then add a publication that was NOT in its snapshot.
+            late = Note(id=uid(), epoch=1, question="迟到的公开说明", to="none")
+            room.post(late)
+        finally:
+            await desk.close()
+        desk = Desk.local(peers(), {}, Store(database), codex)
+        try:
+            room = desk.discussions.room(info.id)
+            while room.topic.info.state != "completed" or not room.topic.waiting:
+                assert not room.topic.info.error
+                await asyncio.sleep(0.1)
+            saved = room.topic.rounds[0]
+            assert saved.summary.receipt == pending.summary.receipt
+            assert saved.summary.id == original.rounds[0].summary.id
+            assert saved.brief == saved.posts[1].notice == "attached" and saved.posts[-1].notice == "pending"
+            assert all(r.sync == "attached" for p in saved.posts for r in p.replies)
+            (turn,) = room.topic.dialogue
+            (request,) = local_model
+            body = json.loads(request)["input"][-1]["content"][0]["text"]
+            assert body == turn.question and late.question not in body
+            records = [json.loads(line) for line in body.splitlines() if line.startswith("{")]
+            assert len(records) == 6
+            for post in posts:
+                assert sum(row["原文"] == post.request.question for row in records) == 1
+                for reply in post.replies:
+                    assert sum(row["原文"] == reply.text and row["来源"] == reply.agent for row in records) == 1
+            assert not await desktop.queued(thread.id)
+            assert len(await desktop.history(thread.id)) == 1
+        finally:
+            await desk.close()
 
 
 async def test_revision_interrupts_only_the_superseded_synthesis(

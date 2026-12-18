@@ -65,7 +65,7 @@ class Worker:
         elif isinstance(action, wire.Queue):
             return await rpc.queued(target)
         elif isinstance(action, wire.Enqueue):
-            return await rpc.enqueue(target, action.key, action.text)
+            return await rpc.enqueue(target, action.key, action.text, references=action.references)
         elif isinstance(action, wire.Start):
             return await rpc.start_queued(target, action.receipt)
         elif isinstance(action, wire.Delete):

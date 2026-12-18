@@ -15,8 +15,9 @@ import { useConnection, useSession, useTopic, useWorkspace } from "./api"
 import { Conversation, type Draft } from "./Conversation"
 import type { Summary, TopicInfo } from "./contract"
 import { Guide, Info } from "./Dialogs"
-import { Discussion, type TopicDraft, topicState } from "./Discussion"
-import { AgentIcon, dateOf, Loading, nameOf, Retry, timeOf } from "./ui"
+import { Discussion, type TopicDraft, topicBusy, topicState } from "./Discussion"
+import { HighlightToggle, Reader } from "./Reader"
+import { AgentIcon, dateOf, Loading, nameOf, Retry, timeOf, useMedia } from "./ui"
 
 import { isId } from "./validate.cjs"
 
@@ -41,17 +42,6 @@ function grouped(sessions: Row[]) {
     groups.set(label, group)
   }
   return Array.from(groups)
-}
-
-function useSmall() {
-  const [small, set] = useState(() => matchMedia("(max-width: 760px)").matches)
-  useEffect(() => {
-    const query = matchMedia("(max-width: 760px)")
-    const change = () => set(query.matches)
-    query.addEventListener("change", change)
-    return () => query.removeEventListener("change", change)
-  }, [])
-  return small
 }
 
 function Sidebar({
@@ -169,10 +159,7 @@ function Sidebar({
               {rows.map((item) => {
                 const topic = "members" in item
                 const address = topic ? `topic/${item.id}` : item.id
-                const busy = topic
-                  ? !item.error &&
-                    ["collecting", "pending", "sending", "queued", "running"].includes(item.state)
-                  : item.status === "running"
+                const busy = topic ? topicBusy(item) : item.status === "running"
                 const failed = topic
                   ? item.error || ["failed", "unknown"].includes(item.state)
                   : item.status === "failed"
@@ -252,7 +239,7 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const [show, setShow] = useState<"info" | "guide" | null>(null)
-  const small = useSmall()
+  const small = useMedia("(max-width: 760px)")
   const workspace = useWorkspace()
   const discussing = id.startsWith("topic/")
   const key = discussing ? (id === "topic/new" ? "" : id.slice(6)) : id
@@ -302,7 +289,7 @@ export function App() {
     <div className="app">
       {!small && !collapsed && sidebar}
       {small && drawer && <Drawer close={() => setDrawer(false)}>{sidebar}</Drawer>}
-      <main>
+      <Reader key={id}>
         <header className="topbar">
           <button
             type="button"
@@ -328,9 +315,11 @@ export function App() {
             </a>
           )}
           <span className="bar-space" />
+          {(topic || session) && <HighlightToggle />}
           {topic?.info.binding === "ready" && topic.info.thread ? (
             <a className="linked topic-link" href={`codex://threads/${topic.info.thread.id}`}>
-              打开 Codex <ArrowUpRight size={14} />
+              <span>打开 Codex</span>
+              <ArrowUpRight size={14} />
             </a>
           ) : session ? (
             <button
@@ -393,7 +382,7 @@ export function App() {
             }}
           />
         )}
-      </main>
+      </Reader>
       {show === "info" && session && <Info session={session} close={() => setShow(null)} />}
       {show === "guide" && <Guide close={() => setShow(null)} />}
     </div>

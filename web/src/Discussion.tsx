@@ -18,6 +18,7 @@ import { api, refresh } from "./api"
 import { Flow } from "./Conversation"
 import type { Agent, Dispatch, HostCommand, Note, Post, Reply, Topic, TopicInfo } from "./contract"
 import { ContextDialog } from "./Dialogs"
+import type { Source } from "./Reader"
 import { ReadingDetails } from "./ReadingDetails"
 import { Prose, Timeline } from "./Transcript"
 import { AgentIcon, CopyButton, modeOf, nameOf, timeOf } from "./ui"
@@ -38,7 +39,14 @@ const phases: Record<Dispatch["status"], string> = {
 export function topicState(info: TopicInfo) {
   if (info.error) return "同步异常"
   if (info.binding !== "ready") return "正在建聊"
+  if (info.preparation === "paused") return "主持已暂停"
+  if (info.preparation === "ready") return "等待 Codex"
+  if (info.state === "queued") return "综合已排队"
   return phases[info.state]
+}
+
+export function topicBusy(info: TopicInfo) {
+  return !info.error && !info.preparation && ["collecting", "sending", "running"].includes(info.state)
 }
 
 export type TopicDraft = {
@@ -128,24 +136,25 @@ function Question({
 
 type QuoteText = (agent: string, text: string) => void
 function Response({
-  agent,
   title,
-  when,
   text,
   quote,
   reply,
+  queued,
   evidence,
   children,
-}: {
-  agent: string
+  ...source
+}: Source & {
+  skipHighlights?: boolean
   title: string
-  when: number
   text: string
   quote: QuoteText
   reply?: Reply
+  queued?: boolean
   evidence?: ReactNode
   children?: ReactNode
 }) {
+  const { agent, when } = source
   const working = reply?.status === "running"
   return (
     <article className="answer">
@@ -168,7 +177,7 @@ function Response({
       ) : (
         text && (
           <>
-            <Prose text={text} />
+            <Prose text={text} {...source} />
             <div className="reply-actions">
               <CopyButton text={text} />
               <button
@@ -193,9 +202,10 @@ function Response({
                 <span className="local-result">
                   {
                     {
-                      pending: "等待同步",
+                      pending: queued ? "已排队，等待 Codex 接收" : "等待同步",
                       injecting: "正在写入上下文",
                       injected: "已写入 Codex 上下文",
+                      attached: "已随消息送达 Codex",
                       failed: "写入失败",
                       unknown: "写入待核对",
                       skipped: "仅存档",
@@ -223,27 +233,34 @@ function ThreadLog({
   retry: (request: Note, agent: string) => void
 }) {
   const [inspect, setInspect] = useState<Post | null>(null)
-  const scope = topic.rounds
+  const latestBrief = topic.rounds
     .flatMap((r) => r.posts)
-    .findLast((p) => p.request.change || p.request.to === "all")?.request.id
+    .findLast((p) => p.request.change || p.request.to === "all")
+  const scope = latestBrief?.request.id
   const events: { time: number; key: string; body: ReactNode }[] = []
-  const jobs = new Map<string, "summary" | "post" | "host">()
+  const jobs = new Map<string, { kind: "summary" | "post" | "host"; round: number }>()
   const add = (time: number, key: string, body: ReactNode) => events.push({ time, key, body })
   for (const [index, round] of topic.rounds.entries()) {
-    jobs.set(round.summary.id, "summary")
+    jobs.set(round.summary.id, { kind: "summary", round: index + 1 })
+    const queued = new Set(
+      [round.summary, ...round.posts.map((post) => post.dispatch)].flatMap((job) =>
+        job?.status === "queued" ? (job.bundle?.replies ?? []) : [],
+      ),
+    )
     for (const post of round.posts) {
       const note = post.request
       const target = note.to === "all" || note.to === "reviewers" ? "全体助手" : nameOf(note.to)
       const label = note.to === "none" ? "仅发布" : `点名 ${target}`
       const source = post.stage ? `主持 · 互评 ${post.stage}/2` : note.source_thread ? "Codex" : "Web"
-      if (post.dispatch) jobs.set(post.dispatch.id, post.stage ? "host" : "post")
+      if (post.dispatch) jobs.set(post.dispatch.id, { kind: post.stage ? "host" : "post", round: index + 1 })
       add(
         post.created_at,
         note.id,
         <>
           {post === round.posts[0] && (
             <div className="round-title">
-              第 {index + 1} 轮 · {phases[round.summary.status]}
+              第 {index + 1} 轮 ·{" "}
+              {index === topic.rounds.length - 1 ? topicState(topic.info) : phases[round.summary.status]}
             </div>
           )}
           <Question
@@ -266,8 +283,13 @@ function ThreadLog({
           reply.id,
           <Response
             agent={reply.agent}
+            id={reply.id}
+            round={index + 1}
+            skipHighlights={reply.status !== "completed"}
+            previous={post.reading ? post.reading.scope !== scope : index + 1 < topic.rounds.length}
             title={nameOf(reply.agent)}
             reply={reply}
+            queued={queued.has(reply.id)}
             evidence={
               post.reading &&
               reply.status === "completed" && (
@@ -320,7 +342,14 @@ function ThreadLog({
         turn.id,
         <Response
           agent="codex"
-          title={job === "summary" ? "Codex 综合" : job === "host" ? "Codex 主持" : "Codex"}
+          id={turn.id}
+          round={job?.round}
+          summary={job?.kind === "summary"}
+          previous={
+            (job && job.round < topic.rounds.length) || turn.created_at < (latestBrief?.created_at ?? 0)
+          }
+          skipHighlights={turn.status !== "completed" || job?.kind === "host"}
+          title={job?.kind === "summary" ? "Codex 综合" : job?.kind === "host" ? "Codex 主持" : "Codex"}
           text={turn.answer}
           when={stamp}
           quote={quote}
@@ -383,11 +412,7 @@ function Progress({
           <span>
             {done}/{replies.length} 已回复{missed > 0 && ` · ${missed} 缺席`}
           </span>
-          {!topic.info.error &&
-            !paused &&
-            ["collecting", "sending", "running", "queued"].includes(topic.info.state) && (
-              <span className="spinner" />
-            )}
+          {topicBusy(topic.info) && <span className="spinner" />}
           <span>
             {hosting && !topic.info.error
               ? `${paused ? "主持已暂停" : "Codex 主持"} · 互评 ${invited}/2`

@@ -1,7 +1,16 @@
-import { ArrowDown, ArrowUpRight, ChevronRight, CornerUpLeft, FileText, RefreshCw } from "lucide-react"
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUpRight,
+  ChevronRight,
+  CornerUpLeft,
+  FileText,
+  RefreshCw,
+} from "lucide-react"
 import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react"
 import { usePreview } from "./api"
 import type { Delivery, Exchange } from "./contract"
+import { nearEnd, type Source, useReading } from "./Reader"
 import { AgentIcon, CopyButton, nameOf, timeOf } from "./ui"
 
 const Formatted = lazy(() => import("./Prose"))
@@ -44,10 +53,10 @@ function Receipt({ delivery }: { delivery: Delivery }) {
   )
 }
 
-export function Prose({ text }: { text: string }) {
+export function Prose({ text, ...source }: Source & { text: string; skipHighlights?: boolean }) {
   return (
     <Suspense fallback={<div className="preview">{text}</div>}>
-      <Formatted text={text} />
+      <Formatted text={text} {...source} />
     </Suspense>
   )
 }
@@ -111,7 +120,7 @@ function Reply({
         </div>
         {status === "completed" && (
           <>
-            <Prose text={turn.answer} />
+            <Prose text={turn.answer} id={request.id} agent={request.agent} when={turn.created_at} />
             <div className="reply-actions">
               <CopyButton text={turn.answer} />
               <button type="button" disabled={sending} className="quiet small" onClick={send}>
@@ -180,10 +189,12 @@ export function Transcript({
 export function Timeline({ children }: { children: ReactNode }) {
   const viewport = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const reading = useReading()
+  const holding = !!reading
   const [atEnd, setAtEnd] = useState(true)
   useLayoutEffect(() => {
     const el = viewport.current
-    if (el && pinned.current) el.scrollTop = el.scrollHeight
+    if (el && pinned.current && !holding) el.scrollTop = el.scrollHeight
   })
   useLayoutEffect(() => {
     const el = viewport.current
@@ -191,41 +202,74 @@ export function Timeline({ children }: { children: ReactNode }) {
     const content = el.firstElementChild
     if (!content) return
     function follow() {
-      if (el && pinned.current) el.scrollTop = el.scrollHeight
+      if (el && pinned.current && !holding) el.scrollTop = el.scrollHeight
     }
     const observer = new ResizeObserver(follow)
     observer.observe(content)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [holding])
+
+  function latest() {
+    const el = viewport.current
+    if (!el) return
+    const first = reading?.arrivals[0]?.body
+    reading?.finish()
+    if (first?.isConnected) {
+      pinned.current = false
+      const message = first.closest("article") ?? first
+      message.scrollIntoView({ block: "start" })
+      return
+    }
+    pinned.current = true
+    el.scrollTop = el.scrollHeight
+    setAtEnd(true)
+  }
   return (
-    <div className="history-wrap">
+    <div className={holding ? "history-wrap reading" : "history-wrap"}>
       <div
         ref={viewport}
         className="history"
         onScroll={(e) => {
           const el = e.currentTarget
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72
+          pinned.current = nearEnd(el)
           setAtEnd(pinned.current)
         }}
       >
         <div className="column transcript">{children}</div>
       </div>
-      {!atEnd && (
-        <button
-          type="button"
-          className="icon to-end"
-          aria-label="滚动到最新消息"
-          onClick={() => {
-            const el = viewport.current
-            if (el) {
-              pinned.current = true
-              el.scrollTop = el.scrollHeight
-            }
-          }}
-        >
-          <ArrowDown size={18} />
-        </button>
+      {reading ? (
+        <div className="reading-nav">
+          <button
+            className="quiet"
+            type="button"
+            onClick={() => {
+              pinned.current = false
+              reading.back()
+            }}
+          >
+            <ArrowLeft size={15} />
+            返回原处
+          </button>
+          <button
+            className="quiet"
+            type="button"
+            onClick={latest}
+            aria-label={reading.arrivals.length ? undefined : "滚动到最新消息"}
+            data-new={reading.arrivals.length > 0}
+          >
+            <span aria-live="polite">
+              {reading.arrivals.length ? `${reading.arrivals.length} 条新回复` : "最新消息"}
+            </span>
+            <ArrowDown size={15} />
+          </button>
+        </div>
+      ) : (
+        !atEnd && (
+          <button type="button" className="icon to-end" aria-label="滚动到最新消息" onClick={latest}>
+            <ArrowDown size={18} />
+          </button>
+        )
       )}
     </div>
   )

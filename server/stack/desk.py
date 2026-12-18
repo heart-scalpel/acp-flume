@@ -64,8 +64,10 @@ class RemoteChannel:
     async def queued(self, thread_id: str) -> dict[str, str]:
         return await self.bridge.call(wire.Queue(channel=self.key, thread=thread_id), _QUEUE)
 
-    async def enqueue(self, thread_id: str, key: str, text: str) -> str:
-        return await self.bridge.call(wire.Enqueue(channel=self.key, thread=thread_id, key=key, text=text), _TEXT)
+    async def enqueue(self, thread_id: str, key: str, text: str, *, references: str = "") -> str:
+        return await self.bridge.call(
+            wire.Enqueue(channel=self.key, thread=thread_id, key=key, text=text, references=references), _TEXT
+        )
 
     async def start_queued(self, thread_id: str, receipt: str) -> str:
         return await self.bridge.call(wire.Start(channel=self.key, thread=thread_id, receipt=receipt), _TEXT)

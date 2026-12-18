@@ -89,7 +89,14 @@ class Store:
 
     def save_topic(self, topic: Topic) -> None:
         topic.info.updated_at = now()
-        topic.info.state = topic.rounds[-1].summary.status
+        current = topic.rounds[-1]
+        topic.info.state = current.summary.status
+        topic.info.preparation = None
+        if current.summary.status == "collecting":
+            if current.host and current.host.paused:
+                topic.info.preparation = "paused"
+            elif all(r.status not in ("waiting", "running") for p in current.posts for r in p.replies):
+                topic.info.preparation = "ready"
         with self.db:
             self.db.execute(
                 "INSERT INTO topics VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",

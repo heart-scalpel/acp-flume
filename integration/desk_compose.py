@@ -139,23 +139,26 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
             assert len(local_model) == 2 and b"web-question" in local_model[-1]
             revision = {"id": uid(), "to": "all", "question": "final-brief", "epoch": 1}
             assert (await web.post(posts, json=revision)).status_code == 202
-        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+            # Prove the container can supply every pending reference without
+            # closing the user's desktop thread or adding silent model turns.
+            done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+            assert not await desktop.queued(tid)
+            async with Codex().connect() as reader:
+                assert not await reader.resume(tid)
         assert done.info.thread == started.info.thread and len(done.dialogue) == len(local_model) == 3
         final = done.rounds[-1]
-        assert len(final.posts[0].replies) == 2 and all(r.sync == "injected" for r in final.posts[0].replies)
+        assert final.brief == "attached"
+        assert len(final.posts[0].replies) == 2 and all(r.sync == "attached" for r in final.posts[0].replies)
         assert final.summary.turn_id == done.dialogue[-1].id and done.dialogue[-1].answer == "Flume OK"
         assert f"127.0.0.1:{port}/#topic/".encode() in local_model[-1]
         # Replies can themselves contain quoted JSON and line breaks. Verify
         # the decoded reference bodies actually received by the model.
-        injected = [
-            json.loads(part["text"].split("\n", 1)[1])
-            for item in json.loads(local_model[-1])["input"]
-            if item.get("role") == "assistant"
-            for part in item.get("content", [])
-            if part.get("text", "").startswith("ACP Flume · 第 ")
-        ]
+        prompt = json.loads(local_model[-1])["input"][-1]["content"][0]["text"]
+        assert prompt == done.dialogue[-1].question
+        records = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+        assert len(records) == 3 and records[0]["原文"] == "final-brief"
         for reply in final.posts[0].replies:
-            assert sum(ref.get("原文") == reply.text and ref.get("助手") == reply.agent for ref in injected) == 1
+            assert sum(ref["原文"] == reply.text and ref["来源"] == reply.agent for ref in records) == 1
             assert "desktop-question" in reply.text and "web-question" in reply.text
 
         await asyncio.to_thread(

@@ -59,8 +59,13 @@ def main() -> None:
             result["thread"] = {"id": tid, "cwd": str(root)}
         elif method == "thread/name/set":
             assert history.is_file()
+            if params["name"] == "讨论 · 桌面保持打开":
+                (root / f"{tid}.open").touch()
         elif method == "thread/resume":
             assert history.is_file()
+            if (root / f"{tid}.open").exists():
+                send(id=key, error={"code": -32600, "message": f"thread {tid} already has an active writer"})
+                continue
             result["thread"] = {"id": tid, "cwd": str(root)}
         elif method == "thread/inject_items":
             assert history.is_file() and params["items"][0]["role"] == "assistant"
@@ -80,14 +85,17 @@ def main() -> None:
                 assert tid in TITLES or history.is_file()
                 result["queuedSubmission"] = {"id": "q", "clientUserMessageId": params["clientUserMessageId"]}
                 if history.is_file():
-                    stamp = int(time.time())
+                    completed = time.time_ns() // 1_000_000
+                    stamp = completed // 1000
                     text = params["input"][0]["text"]
+                    if (root / "edit-queue").exists():
+                        params["input"][0]["text"] = "edited in desktop"
                     answer = "本轮综合完成" if "查看实时讨论" in text else f"回复 {text}"
                     turn = {
                         "id": str(uuid4()),
                         "status": "completed",
                         "startedAt": stamp,
-                        "completedAt": stamp + 1,
+                        "completedAt": stamp,
                         "items": [
                             {
                                 "type": "userMessage",
@@ -96,7 +104,12 @@ def main() -> None:
                                 "clientId": params["clientUserMessageId"],
                             },
                             {"type": "agentMessage", "phase": "commentary", "text": "private progress"},
-                            {"type": "agentMessage", "phase": "final_answer", "text": answer},
+                            {
+                                "type": "agentMessage",
+                                "phase": "final_answer",
+                                "text": answer,
+                                "completedAtMs": completed,
+                            },
                         ],
                     }
                     with history.open("a") as turns:
