@@ -1,33 +1,24 @@
+/* Quotes come only from the host's cited sentences, so one marker colour is enough. */
 :root {
   --marker-gold: #ffe281;
-  --marker-lilac: #c9b6ff;
-  --marker-coral: #ffb1a7;
   --ink-focus: #ffd253;
   --ink-link: #1e40af;
   --paper: color-mix(in srgb, var(--marker-gold) 12%, var(--surface));
   --reader-width: clamp(308px, 24vw, 370px);
 }
-[data-tone="point"] {
-  --pigment: var(--marker-gold);
-}
-[data-tone="difference"] {
-  --pigment: var(--marker-lilac);
-}
-[data-tone="risk"] {
-  --pigment: var(--marker-coral);
-}
-.prose mark[data-pick] {
-  --ink: color-mix(in srgb, var(--pigment) 66%, transparent);
+.prose mark[data-quote] {
+  --ink: color-mix(in srgb, var(--marker-gold) 66%, transparent);
   color: inherit;
   background: linear-gradient(178deg, transparent 0%, var(--ink) 19% 94%, transparent 100%);
   border-radius: 0.18em 0.12em 0.22em 0.14em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
-.unmarked .prose mark[data-pick] {
+.unmarked .prose mark[data-quote],
+.prose mark[data-quote] mark[data-quote] {
   background: none;
 }
-main:not(.unmarked) .prose a mark[data-pick] {
+main:not(.unmarked) .prose a mark[data-quote] {
   color: var(--ink-link);
 }
 .outline-toggle {
@@ -46,10 +37,14 @@ main:not(.unmarked) .prose a mark[data-pick] {
   font-size: 11px;
   font-weight: 600;
   color: var(--secondary);
+  font-variant-numeric: tabular-nums;
 }
 .outline-toggle:hover {
   border-color: var(--marker-gold);
   background: var(--paper);
+}
+.outline-toggle:focus-visible {
+  box-shadow: var(--ring);
 }
 .reading-panel {
   flex: none;
@@ -63,8 +58,7 @@ main:not(.unmarked) .prose a mark[data-pick] {
 .reading-head,
 .reading-head h2,
 .reading-hint,
-.excerpt-source,
-.tone-filters {
+.brief-source {
   display: flex;
   align-items: center;
 }
@@ -77,136 +71,152 @@ main:not(.unmarked) .prose a mark[data-pick] {
 .reading-head h2 {
   gap: 9px;
   font-size: 15px;
+  letter-spacing: -0.01em;
   margin-right: auto;
 }
-.reading-head h2 svg {
-  box-shadow: inset 0 -6px var(--marker-gold);
-}
-.tone-filters {
-  gap: 4px;
-  border: 0;
-  margin: 0;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.tone-filters button {
-  flex: 1;
-  gap: 6px;
-  min-height: 30px;
-  color: var(--secondary);
-  font-size: 12px;
-  padding: 0 4px;
-  border-radius: 7px;
-}
-.tone-filters button:where(:enabled):hover {
-  background: var(--subtle);
-}
-.tone-filters button:disabled {
-  color: var(--disabled);
-}
-.tone-filters button:disabled::before {
-  opacity: 0.45;
-}
-.tone-filters button[aria-pressed="true"] {
-  background: var(--subtle);
-  color: var(--primary);
-  font-weight: 600;
-}
-.tone-filters [data-tone]::before,
-.tone-label::before {
-  content: "";
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 3px 2px;
-  transform: skew(-9deg);
-  background: var(--pigment);
-}
-.reading-list {
+.reading-body {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.reading-list p {
-  margin: 24px;
-  color: var(--secondary);
-  line-height: 1.8;
+.reading-empty,
+.brief-pending {
+  margin: 20px 22px;
+  color: var(--muted);
+  line-height: 1.75;
 }
-.excerpt {
-  display: flex;
-  align-items: stretch;
-  flex-direction: column;
-  text-align: left;
-  gap: 9px;
+.brief-pending {
+  margin-block: 12px 0;
+  font-size: 12px;
+}
+.brief-source,
+.brief-stale,
+.citation {
   width: 100%;
-  padding: 17px 22px;
   border: 0;
   border-radius: 0;
+  text-align: left;
   white-space: normal;
   font-weight: 400;
-  line-height: 1.72;
-  font-size: 14px;
-  background: var(--surface);
 }
-.excerpt + .excerpt {
-  border-top: 1px solid var(--subtle);
-}
-.excerpt:hover {
-  background: var(--canvas);
-}
-.excerpt:focus-visible {
-  outline-offset: -3px;
-}
-.excerpt[aria-current] {
-  background: color-mix(in srgb, var(--pigment) 13%, var(--surface));
-  box-shadow: inset 3px 0 var(--pigment);
-}
-.excerpt-source {
-  flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--muted);
+.brief-source {
   gap: 7px;
-}
-.excerpt-source b {
-  font-weight: 600;
+  min-height: 48px;
+  padding: 0 22px;
   font-size: 12px;
+  color: var(--muted);
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.brief-source b {
+  font-weight: 600;
   color: var(--strong);
 }
-.excerpt-source svg:first-child {
-  color: var(--secondary);
+.brief-source time {
+  font-variant-numeric: tabular-nums;
 }
-.excerpt-source svg:last-child {
+.brief-source svg:last-child {
   margin-left: auto;
-  color: var(--muted);
-  display: none;
 }
-.tone-label {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  margin-left: auto;
+.brief-stale {
+  display: block;
+  padding: 12px 22px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--danger);
+  background: var(--warning);
+  border-bottom: 1px solid var(--line);
+}
+.brief-source:hover,
+.brief-stale:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.reading-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.finding {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 22px;
+}
+.finding + .finding {
+  border-top: 1px solid var(--subtle);
+}
+.finding-status {
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
   color: var(--secondary);
+  background: var(--subtle);
 }
-.excerpt-text {
+[data-status="verified"] .finding-status {
+  color: var(--success);
+}
+[data-status="refuted"] .finding-status,
+[data-status="disputed"] .finding-status {
+  color: var(--danger);
+  background: var(--warning);
+}
+.finding-claim {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.7;
+  font-weight: 520;
+  color: var(--primary);
   overflow-wrap: anywhere;
 }
-.excerpt.lead {
-  padding-block: 19px;
-  flex: none;
-  line-height: 1.75;
-  font-weight: 520;
-  border-bottom: 1px solid var(--line);
-  background: var(--paper);
+.citation {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  margin-inline: -8px;
+  width: calc(100% + 16px);
+  border-radius: 7px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--secondary);
+  background: none;
 }
-.lead .excerpt-source svg:last-child {
+.citation svg:first-child {
+  flex: none;
+  margin-top: 4px;
+}
+.citation b {
+  font-weight: 600;
+  color: var(--strong);
+}
+.citation small {
   display: block;
 }
-.excerpt:hover .excerpt-text {
+button.citation:hover {
+  background: var(--canvas);
+}
+button.citation:hover span {
   text-decoration: underline;
-  text-underline-offset: 4px;
-  text-decoration-color: var(--pigment);
+  text-decoration-color: var(--marker-gold);
   text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+button.citation[aria-current],
+.brief-source[aria-current] {
+  box-shadow: inset 3px 0 var(--marker-gold);
+}
+.brief-source:focus-visible,
+.brief-stale:focus-visible,
+.citation:focus-visible {
+  outline-offset: -3px;
+}
+.citation.missing {
+  color: var(--muted);
 }
 .reading-hint {
   flex-shrink: 0;
@@ -253,13 +263,13 @@ main:not(.unmarked) .prose a mark[data-pick] {
   height: 100%;
   border: 0;
 }
-.reading-sheet .icon,
-.reading-sheet .tone-filters button {
+.reading-sheet .icon {
   min-width: 44px;
   min-height: 44px;
 }
-.reading-sheet .tone-filters {
-  padding-block: 6px;
+.reading-sheet .citation,
+.reading-sheet .brief-source {
+  min-height: 44px;
 }
 @media (min-width: 1200px) {
   main:has(+ .reading-panel) {
@@ -295,10 +305,5 @@ main:not(.unmarked) .prose a mark[data-pick] {
   }
   .reading-hint {
     display: none;
-  }
-  .excerpt.lead {
-    max-height: 30dvh;
-    overflow: auto;
-    justify-content: flex-start;
   }
 }

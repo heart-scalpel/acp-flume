@@ -331,7 +331,7 @@ async def test_discussion_interjections_and_exactly_one_synthesis(client: httpx.
     assert (await client.post(path, json={**note, "question": "冲突"})).status_code == 409
     done = await wait_topic(client, topic, lambda t: t.info.state == "completed")
     assert "private progress" not in done.model_dump_json()
-    assert len(done.dialogue) == 2 and done.dialogue[-1].answer == "本轮综合完成"
+    assert len(done.dialogue) == 2 and done.dialogue[-1].answer.startswith("本轮综合完成")
     assert all(t.completed_at and t.created_at <= t.completed_at for t in done.dialogue)
     assert done.dialogue[0].client_id == note["id"]
     assert all(r.sync == "injected" for p in done.rounds[0].posts for r in p.replies)

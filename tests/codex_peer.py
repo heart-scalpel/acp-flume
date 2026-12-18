@@ -8,6 +8,13 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+# One citation matches the reviewer fixtures, the other must be flagged as missing.
+SYNTHESIS = """本轮综合完成
+
+结论要点
+- 【已核实】断网时草稿先保存在本机（对照了共同简报）。——claude：「claude 的独立意见」
+- 【有分歧】联网后是否自动重发还没定。——claude：「claude 的独立意见」；agy：「这句话不在任何原文里」"""
+
 ORIGIN = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 CREATED = "33333333-3333-4333-8333-333333333333"
@@ -90,7 +97,7 @@ def main() -> None:
                     text = params["input"][0]["text"]
                     if (root / "edit-queue").exists():
                         params["input"][0]["text"] = "edited in desktop"
-                    answer = "本轮综合完成" if "查看实时讨论" in text else f"回复 {text}"
+                    answer = SYNTHESIS if "查看实时讨论" in text else f"回复 {text}"
                     turn = {
                         "id": str(uuid4()),
                         "status": "completed",

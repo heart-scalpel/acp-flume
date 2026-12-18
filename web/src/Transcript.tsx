@@ -10,6 +10,7 @@ import {
 import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react"
 import { usePreview } from "./api"
 import type { Delivery, Exchange } from "./contract"
+import type { Anchor } from "./points"
 import { nearEnd, type Source, useReading } from "./Reader"
 import { AgentIcon, CopyButton, nameOf, timeOf } from "./ui"
 
@@ -53,7 +54,7 @@ function Receipt({ delivery }: { delivery: Delivery }) {
   )
 }
 
-export function Prose({ text, ...source }: Source & { text: string; skipHighlights?: boolean }) {
+export function Prose({ text, ...source }: Source & { text: string; anchors?: Anchor[] }) {
   return (
     <Suspense fallback={<div className="preview">{text}</div>}>
       <Formatted text={text} {...source} />
@@ -120,7 +121,7 @@ function Reply({
         </div>
         {status === "completed" && (
           <>
-            <Prose text={turn.answer} id={request.id} agent={request.agent} when={turn.created_at} />
+            <Prose text={turn.answer} id={request.id} when={turn.created_at} />
             <div className="reply-actions">
               <CopyButton text={turn.answer} />
               <button type="button" disabled={sending} className="quiet small" onClick={send}>

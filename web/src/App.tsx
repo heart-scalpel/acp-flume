@@ -315,7 +315,7 @@ export function App() {
             </a>
           )}
           <span className="bar-space" />
-          {(topic || session) && <HighlightToggle />}
+          {topic && <HighlightToggle />}
           {topic?.info.binding === "ready" && topic.info.thread ? (
             <a className="linked topic-link" href={`codex://threads/${topic.info.thread.id}`}>
               <span>打开 Codex</span>

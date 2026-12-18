@@ -13,12 +13,13 @@ import {
   RotateCw,
   X,
 } from "lucide-react"
-import { type ReactNode, useRef, useState } from "react"
+import { type ReactNode, useMemo, useRef, useState } from "react"
 import { api, refresh } from "./api"
 import { Flow } from "./Conversation"
 import type { Agent, Dispatch, HostCommand, Note, Post, Reply, Topic, TopicInfo } from "./contract"
 import { ContextDialog } from "./Dialogs"
-import type { Source } from "./Reader"
+import { type Anchor, parsePoints, plain } from "./points"
+import { type Brief, type Source, usePublishBrief } from "./Reader"
 import { ReadingDetails } from "./ReadingDetails"
 import { Prose, Timeline } from "./Transcript"
 import { AgentIcon, CopyButton, modeOf, nameOf, timeOf } from "./ui"
@@ -136,6 +137,7 @@ function Question({
 
 type QuoteText = (agent: string, text: string) => void
 function Response({
+  agent,
   title,
   text,
   quote,
@@ -145,7 +147,8 @@ function Response({
   children,
   ...source
 }: Source & {
-  skipHighlights?: boolean
+  agent: string
+  anchors?: Anchor[]
   title: string
   text: string
   quote: QuoteText
@@ -154,16 +157,15 @@ function Response({
   evidence?: ReactNode
   children?: ReactNode
 }) {
-  const { agent, when } = source
   const working = reply?.status === "running"
   return (
-    <article className="answer">
+    <article className="answer" data-answer={source.id}>
       <div className="answer-head">
         <span className="agent-avatar">
           <AgentIcon agent={agent} size={17} />
         </span>
         <h3>{title}</h3>
-        <time>{timeOf.format(when)}</time>
+        <time>{timeOf.format(source.when)}</time>
         {working && (
           <span className="working" role="status">
             <span className="spinner" />
@@ -223,6 +225,68 @@ function Response({
   )
 }
 
+type Turn = Topic["dialogue"][number]
+
+// Read the latest synthesis and check every citation against the public
+// record. A quote that no reply contains is reported, never highlighted.
+function briefOf(topic: Topic): { brief: Brief; anchors: Map<string, Anchor[]> } {
+  const anchors = new Map<string, Anchor[]>()
+  const current = topic.rounds.at(-1)
+  const pending = !!current && ["sending", "queued", "running"].includes(current.summary.status)
+  const automatic = new Set(
+    topic.rounds.flatMap((round) => [
+      round.summary.id,
+      ...round.posts.flatMap((post) => (post.stage && post.dispatch ? [post.dispatch.id] : [])),
+    ]),
+  )
+  let found: { turn: Turn; round: number } | undefined
+  for (const [index, round] of topic.rounds.entries()) {
+    const turn = topic.dialogue.find(
+      (t) => t.client_id === round.summary.id && t.status === "completed" && t.answer,
+    )
+    if (turn) found = { turn, round: index + 1 }
+  }
+  if (!found) return { brief: { pending, findings: null }, anchors }
+  const { turn, round } = found
+  const when = turn.completed_at ?? turn.created_at
+  const latest = (rounds: Topic["rounds"]) =>
+    rounds
+      .flatMap((r) => r.posts.flatMap((post) => post.replies))
+      // A citation refers to what the host read, not to a later reply that repeats it.
+      .filter((reply) => reply.status === "completed" && reply.updated_at <= when)
+      .sort((a, b) => b.updated_at - a.updated_at)
+  const own = topic.rounds[round - 1]
+  const replies = [...latest(own ? [own] : []), ...latest(topic.rounds)]
+  const findings =
+    parsePoints(turn.answer)?.map((point, i) => ({
+      key: `p${i}`,
+      status: point.status,
+      claim: point.claim,
+      citations: point.citations.map((citation, j) => {
+        const key = `q${i}-${j}`
+        const target = plain(citation.quote)
+        const reply = target
+          ? replies.find((r) => r.agent.toLowerCase() === citation.agent && plain(r.text).includes(target))
+          : undefined
+        if (reply) anchors.set(reply.id, [...(anchors.get(reply.id) ?? []), { key, quote: citation.quote }])
+        return { key, agent: citation.agent, quote: citation.quote, answer: reply?.id }
+      }),
+    })) ?? null
+  // Turn start times have second precision. The thread order is exact.
+  const newer = topic.dialogue
+    .slice(topic.dialogue.indexOf(turn) + 1)
+    .findLast((t) => t.status === "completed" && t.answer && !automatic.has(t.client_id ?? ""))
+  return {
+    brief: {
+      pending,
+      summary: { id: turn.id, round, when },
+      findings,
+      newer: newer && { id: newer.id, when: newer.completed_at ?? newer.created_at },
+    },
+    anchors,
+  }
+}
+
 function ThreadLog({
   topic,
   quote,
@@ -233,6 +297,8 @@ function ThreadLog({
   retry: (request: Note, agent: string) => void
 }) {
   const [inspect, setInspect] = useState<Post | null>(null)
+  const { brief, anchors } = useMemo(() => briefOf(topic), [topic])
+  usePublishBrief(brief)
   const latestBrief = topic.rounds
     .flatMap((r) => r.posts)
     .findLast((p) => p.request.change || p.request.to === "all")
@@ -284,9 +350,7 @@ function ThreadLog({
           <Response
             agent={reply.agent}
             id={reply.id}
-            round={index + 1}
-            skipHighlights={reply.status !== "completed"}
-            previous={post.reading ? post.reading.scope !== scope : index + 1 < topic.rounds.length}
+            anchors={reply.status === "completed" ? anchors.get(reply.id) : undefined}
             title={nameOf(reply.agent)}
             reply={reply}
             queued={queued.has(reply.id)}
@@ -343,12 +407,6 @@ function ThreadLog({
         <Response
           agent="codex"
           id={turn.id}
-          round={job?.round}
-          summary={job?.kind === "summary"}
-          previous={
-            (job && job.round < topic.rounds.length) || turn.created_at < (latestBrief?.created_at ?? 0)
-          }
-          skipHighlights={turn.status !== "completed" || job?.kind === "host"}
           title={job?.kind === "summary" ? "Codex 综合" : job?.kind === "host" ? "Codex 主持" : "Codex"}
           text={turn.answer}
           when={stamp}

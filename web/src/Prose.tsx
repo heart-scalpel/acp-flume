@@ -1,18 +1,18 @@
 import { memo, useContext } from "react"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { highlightSentences } from "./highlights"
+import { type Anchor, markQuotes } from "./points"
 import { RegisterAnswer, type Source } from "./Reader"
 
 const plugins = [remarkGfm]
 
-function Prose({ text, skipHighlights, ...source }: Source & { text: string; skipHighlights?: boolean }) {
+function Prose({ text, anchors, ...source }: Source & { text: string; anchors?: Anchor[] }) {
   const register = useContext(RegisterAnswer)
   return (
-    <div className="prose" ref={(body) => (body && !skipHighlights ? register?.(body, source) : undefined)}>
+    <div className="prose" ref={(body) => (body ? register?.(body, source) : undefined)}>
       <Markdown
         remarkPlugins={plugins}
-        rehypePlugins={skipHighlights ? [] : [[highlightSentences, { summary: source.summary }]]}
+        rehypePlugins={anchors?.length ? [[markQuotes, { anchors }]] : []}
         skipHtml
         disallowedElements={["img", "input", "form", "video", "audio", "iframe"]}
         components={{

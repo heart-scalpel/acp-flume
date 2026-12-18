@@ -37,7 +37,7 @@ def prompts(root: Path, name: str) -> list[str]:
         if text != "private-never-share":
             role, text = text.split("\n\n", 1)
             assert role.startswith(f"ACP Flume 讨论成员：{name}。") and "代写" in role
-            assert "用户没有另定格式" in role and "加粗一句能独立看懂的重点" in role
+            assert "能核对的依据" in role and "加粗" not in role
         received.append(text)
     return received
 
@@ -115,7 +115,9 @@ async def test_same_public_input_no_private_data_no_uninvited_reply(tmp_path: Pa
         assert len(done.dialogue) == 1
         log = [json.loads(line) for line in (tmp_path / "topic-log.jsonl").read_text().splitlines()]
         summary = next(row["params"]["input"][0]["text"] for row in log if row["method"] == "thread/queue/add")
-        assert "加粗一句能独立看懂的结论" in summary and "120 字内" in summary
+        assert "120 字内" in summary and "加粗" not in summary
+        assert "「结论要点」" in summary and "逐字照抄" in summary and "claude、agy 之一" in summary
+        assert "不写「某成员支持或认为」" in summary and "转述成员说过什么不算核实" in summary
         await publish(web, done, "none", "范围改为只确认清单。引用 @claude", change=True)
         quiet = await wait_topic(web, topic, lambda t: t.rounds[0].posts[-1].notice == "injected")
         note = quiet.rounds[0].posts[-1]

@@ -9,6 +9,9 @@ from acp_flume.acp import AgentName
 
 DEFAULT_PORT = 2028
 MAX_REFERENCE_BYTES = 900_000
+# The Web parses this section of a synthesis. Keep it aligned with web/src/points.ts.
+POINTS_HEADING = "结论要点"
+MAX_POINTS = 5
 READY: dict[str, str | int] = {"service": "acp-flume", "version": 1}
 
 type Id = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")]
