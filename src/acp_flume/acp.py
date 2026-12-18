@@ -2,12 +2,13 @@
 
 import asyncio
 import logging
+import os
 import shutil
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from acp import AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, RequestError, text_block
 from acp import schema as rpc
@@ -37,6 +38,45 @@ type _EnvKey = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]
 type _Argument = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 type _Selection = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
 type _Options = Sequence[rpc.SessionConfigOptionSelect | rpc.SessionConfigOptionBoolean]
+type _Mode = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^\S+$")]
+
+
+class IsolatedSession(BaseModel):
+    """Optional launch overrides for tools invoked without a user project."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, hide_input_in_errors=True)
+    session_mode: _Mode
+    args: tuple[_Argument, ...] | None = Field(default=None, repr=False)
+
+
+class Interaction(Protocol):
+    """Callbacks last for one prompt, including in a reused ACP process."""
+
+    async def permission(self, request: rpc.RequestPermissionRequest) -> rpc.RequestPermissionResponse: ...
+    def tool(self, update: rpc.ToolCallStart | rpc.ToolCallProgress) -> None: ...
+
+
+def project_environment() -> dict[str, str]:
+    """Use native configuration homes. Never inherit arbitrary service or database secrets."""
+    names = (
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    )
+    return {key: os.environ[key] for key in names if key in os.environ}
 
 
 class ACPAgent(BaseModel):
@@ -45,10 +85,16 @@ class ACPAgent(BaseModel):
     description: str = Field(min_length=1, max_length=1000, pattern=r"\S")
     args: tuple[_Argument, ...] = Field(default=(), repr=False)
     env: dict[_EnvKey, SecretStr] = Field(default_factory=dict, repr=False)
-    session_mode: str | None = Field(default=None, min_length=1, max_length=128, pattern=r"^\S+$")
+    session_mode: _Mode | None = None
+    isolated: IsolatedSession | None = None
     model: _Selection | None = None
     reasoning_effort: _Selection | None = None
     timeout_seconds: float = Field(default=30, gt=0)
+
+    def without_project(self) -> "ACPAgent":
+        if self.isolated is None:
+            return self
+        return self.model_copy(update={"isolated": None, **self.isolated.model_dump(exclude_none=True)})
 
     @field_validator("command")
     @classmethod
@@ -132,10 +178,19 @@ class _Client:
         self.limit = limit
         self.invalid = False
         self.on_text: Callable[[str], None] | None = None
+        self.interaction: Interaction | None = None
 
     async def handle(self, method: str, params: object, is_notification: bool) -> rpc.RequestPermissionResponse | None:
         if not is_notification:
             if method == CLIENT_METHODS["session_request_permission"]:
+                if self.interaction and self.session_id:
+                    try:
+                        request = rpc.RequestPermissionRequest.model_validate(params, strict=True)
+                    except ValidationError:
+                        self.invalid = True
+                    else:
+                        if request.session_id == self.session_id:
+                            return await self.interaction.permission(request)
                 return rpc.RequestPermissionResponse(outcome=rpc.DeniedOutcome(outcome="cancelled"))
             raise RequestError.method_not_found("Unsupported ACP client capability")
 
@@ -149,7 +204,11 @@ class _Client:
             self.invalid = True
             return None
         update = notice.update
-        if notice.session_id != self.session_id or not isinstance(update, rpc.AgentMessageChunk):
+        if notice.session_id != self.session_id:
+            return None
+        if self.interaction and isinstance(update, rpc.ToolCallStart | rpc.ToolCallProgress):
+            self.interaction.tool(update)
+        if not isinstance(update, rpc.AgentMessageChunk):
             return None
         if isinstance(update.content, rpc.TextContentBlock):
             text = update.content.text
@@ -173,18 +232,29 @@ class _Client:
         self.session_id = session.session_id
         return options
 
-    async def prompt(self, conn: Connection, prompt: str, on_text: Callable[[str], None] | None = None) -> str:
+    async def prompt(
+        self, conn: Connection, prompt: str, on_text: Callable[[str], None] | None, interaction: Interaction | None
+    ) -> str:
         if self.session_id is None:
             raise ToolException("Missing ACP session ID")
         self.chunks.clear()
         self.size = 0
         self.invalid = False
         self.on_text = on_text
+        self.interaction = interaction
         task = rpc.PromptRequest(session_id=self.session_id, prompt=[text_block(prompt)])
         try:
             response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
+        except asyncio.CancelledError:
+            try:
+                async with asyncio.timeout(1):
+                    await conn.send_notification(AGENT_METHODS["session_cancel"], {"sessionId": self.session_id})
+            except (ConnectionError, TimeoutError, OSError) as exc:
+                logger.warning("ACP cancellation unconfirmed error=%s", type(exc).__name__)
+            raise
         finally:
             self.on_text = None
+            self.interaction = None
         result = "".join(self.chunks)
         if self.invalid or response.stop_reason != "end_turn" or not result.strip() or self.size > self.limit:
             raise ToolException("Incomplete ACP response")
@@ -208,11 +278,21 @@ def _acp_errors() -> Iterator[None]:
 
 
 @asynccontextmanager
-async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Connection, _Options]]:
-    env = {key: value.get_secret_value() for key, value in spec.env.items()}
+async def _session(
+    spec: ACPAgent, client: _Client, project: Path | None = None
+) -> AsyncIterator[tuple[Connection, _Options]]:
+    if project is None:
+        spec = spec.without_project()
+    env = project_environment() if project is not None else {}
+    env.update({key: value.get_secret_value() for key, value in spec.env.items()})
     async with AsyncExitStack() as stack:
         with _acp_errors():
-            cwd = stack.enter_context(TemporaryDirectory(prefix="flume-acp-"))
+            if project is None:
+                cwd = stack.enter_context(TemporaryDirectory(prefix="flume-acp-"))
+            else:
+                if not project.is_absolute() or not await asyncio.to_thread(project.is_dir):
+                    raise ToolException("ACP project directory unavailable")
+                cwd = str(project)
             transport = spawn_stdio_connection(
                 client.handle,
                 spec.command,
@@ -232,14 +312,27 @@ async def _session(spec: ACPAgent, client: _Client) -> AsyncIterator[tuple[Conne
 class ACPConversation:
     """One configured ACP session. A failed or interrupted turn retires the connection."""
 
-    def __init__(self, client: _Client, conn: Connection, timeout: float) -> None:
+    def __init__(self, client: _Client, conn: Connection, timeout: float, options: _Options) -> None:
         self._client = client
         self._conn = conn
         self._timeout = timeout
         self._ready = True
+        self.mode = next(
+            (
+                o.current_value
+                for o in options
+                if isinstance(o, rpc.SessionConfigOptionSelect) and (o.category == "mode" or o.id == "mode")
+            ),
+            None,
+        )
 
     async def prompt(
-        self, prompt: str, *, on_text: Callable[[str], None] | None = None, max_input_chars: int = 16_000
+        self,
+        prompt: str,
+        *,
+        on_text: Callable[[str], None] | None = None,
+        max_input_chars: int = 16_000,
+        interaction: Interaction | None = None,
     ) -> str:
         if not self._ready:
             raise ToolException("ACP session is busy or interrupted")
@@ -248,19 +341,21 @@ class ACPConversation:
         self._ready = False
         with _acp_errors():
             async with asyncio.timeout(self._timeout):
-                answer = await self._client.prompt(self._conn, prompt, on_text)
+                answer = await self._client.prompt(self._conn, prompt, on_text, interaction)
         self._ready = True
         return answer
 
 
 @asynccontextmanager
-async def open_conversation(spec: ACPAgent, *, max_chars: int = _MAX_RESPONSE) -> AsyncIterator[ACPConversation]:
-    """Keep the temporary directory and the isolated stdio process alive across turns."""
+async def open_conversation(
+    spec: ACPAgent, *, max_chars: int = _MAX_RESPONSE, project: Path | None = None
+) -> AsyncIterator[ACPConversation]:
+    """The host selects a project. Unscoped callers get a fresh disposable directory."""
     if max_chars < 1:
         raise ValueError("Expected a positive ACP response limit")
     client = _Client(min(max_chars, _MAX_RESPONSE))
-    async with _session(spec, client) as (conn, _):
-        yield ACPConversation(client, conn, spec.timeout_seconds)
+    async with _session(spec, client, project) as (conn, options):
+        yield ACPConversation(client, conn, spec.timeout_seconds, options)
 
 
 async def list_models(spec: ACPAgent, *, model: str | None = None) -> dict[str, ACPSelector]:

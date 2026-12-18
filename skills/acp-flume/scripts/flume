@@ -6,6 +6,10 @@ import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[3]
+os.environ["FLUME_CALLER_CWD"] = os.getcwd()
+os.environ["FLUME_CALLER_PATH"] = os.environ.get("PATH", os.defpath)
+os.environ["FLUME_CALLER_VIRTUAL_ENV"] = os.environ.pop("VIRTUAL_ENV", "")
+os.environ["FLUME_CALLER_CONDA_PREFIX"] = os.environ.get("CONDA_PREFIX", "")
 os.execvp(
     "uv",
     [

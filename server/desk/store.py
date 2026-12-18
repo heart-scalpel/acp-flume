@@ -60,7 +60,8 @@ class Store:
         for row in rows:
             turn = Exchange.model_validate_json(row["payload"])
             if turn.status == "running":
-                self.save(turn.model_copy(update={"status": "failed", "error": "服务中断，请重新发送。"}))
+                detail = turn.request.interruption("服务中断，请重新发送。")
+                self.save(turn.model_copy(update={"status": "failed", "error": detail}))
             else:
                 deliveries = [
                     item.model_copy(update={"status": "unknown", "error": "服务中断，请先核对目标聊天。"})
@@ -160,6 +161,15 @@ class Store:
                 raise Problem(403, "wrong_thread", "此聊天尚未关联该 ACP 会话。")
             if info.status == "running":
                 raise Problem(409, "busy", "会话正在回复，请等这一轮结束。")
+            if ask.project:
+                prior = self.db.execute(
+                    """SELECT json_extract(payload, '$.request.project') AS project
+                       FROM turns WHERE session_id = ? AND json_extract(payload, '$.request.project') IS NOT NULL
+                       LIMIT 1""",
+                    (session_id,),
+                ).fetchone()
+                if prior:
+                    ask.check_project(prior["project"])
             origin = info.origin
         destination = ask.target or ("inline" if ask.source_thread else origin or "web")
         turn = Exchange(session_id=session_id, request=ask, destination=destination, created_at=now(), status="running")

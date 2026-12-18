@@ -88,7 +88,7 @@ function Reply({
           {request.source_thread && (
             <span className="from-codex">
               <ArrowUpRight size={13} />
-              来自 Codex
+              {request.project ? "来自 Codex · 项目任务" : "来自 Codex"}
             </span>
           )}
           <time dateTime={new Date(turn.created_at).toISOString()}>{timeOf.format(turn.created_at)}</time>
@@ -115,7 +115,7 @@ function Reply({
           {status === "running" && (
             <span className="working" role="status">
               <span className="spinner" />
-              正在回复
+              {request.project ? "项目任务进行中" : "正在回复"}
             </span>
           )}
         </div>
@@ -149,11 +149,15 @@ function Reply({
         {status === "running" && <Preview turn={turn} />}
         {(status === "failed" || status === "cancelled") && (
           <div className="interrupted" role="status">
-            <span>{turn.error ?? "已停止回复"}</span>
-            <button type="button" className="quiet" disabled={busy} onClick={retry}>
-              <RefreshCw size={14} />
-              重新发送
-            </button>
+            <span>
+              {turn.error ?? (request.project ? "已停止。请在 Codex 中核对项目改动。" : "已停止回复")}
+            </span>
+            {!request.project && (
+              <button type="button" className="quiet" disabled={busy} onClick={retry}>
+                <RefreshCw size={14} />
+                重新发送
+              </button>
+            )}
           </div>
         )}
       </div>

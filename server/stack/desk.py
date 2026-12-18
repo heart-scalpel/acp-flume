@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from server.desk.app import workspace_app
-from server.desk.models import ChatTurn, Delivery, Exchange, Problem, Thread, Threads, uid
+from server.desk.models import ChatTurn, Delivery, Exchange, Problem, ProjectTask, Thread, Threads, uid
 from server.desk.ports import Recorder
 from server.desk.service import Desk
 from server.desk.store import Store
@@ -33,11 +33,22 @@ class RemoteReviewers:
     def __init__(self, bridge: Bridge) -> None:
         self.bridge = bridge
 
-    async def discuss(self, agent: str, text: str, on_text: Callable[[str], None]) -> str:
-        return await self.bridge.call(wire.Discuss(agent=agent, text=text), _TEXT, preview=on_text)
+    async def discuss(
+        self, agent: str, text: str, on_text: Callable[[str], None], *, task: ProjectTask | None = None
+    ) -> str:
+        return await self.bridge.call(wire.Discuss(agent=agent, text=text, task=task), _TEXT, preview=on_text)
 
-    async def run(self, agent: str, session: str, question: str, cold: str, on_text: Callable[[str], None]) -> str:
-        action = wire.Review(agent=agent, session=session, question=question, cold=cold)
+    async def run(
+        self,
+        agent: str,
+        session: str,
+        question: str,
+        cold: str,
+        on_text: Callable[[str], None],
+        *,
+        task: ProjectTask | None = None,
+    ) -> str:
+        action = wire.Review(agent=agent, session=session, question=question, cold=cold, task=task)
         return await self.bridge.call(action, _TEXT, preview=on_text)
 
     async def close(self) -> None:
@@ -49,8 +60,10 @@ class RemoteChannel:
         self.bridge = bridge
         self.key = key
 
-    async def create(self, title: str, origin: str | None) -> Thread:
-        return await self.bridge.call(wire.Create(channel=self.key, title=title[:100], origin=origin), _THREAD)
+    async def create(self, title: str, origin: str | None, *, task: ProjectTask | None = None) -> Thread:
+        return await self.bridge.call(
+            wire.Create(channel=self.key, title=title[:100], origin=origin, task=task), _THREAD
+        )
 
     async def rename(self, thread: Thread) -> None:
         await self.bridge.call(wire.Rename(channel=self.key, thread=thread.id, title=thread.title), _EMPTY)
@@ -64,9 +77,12 @@ class RemoteChannel:
     async def queued(self, thread_id: str) -> dict[str, str]:
         return await self.bridge.call(wire.Queue(channel=self.key, thread=thread_id), _QUEUE)
 
-    async def enqueue(self, thread_id: str, key: str, text: str, *, references: str = "") -> str:
+    async def enqueue(
+        self, thread_id: str, key: str, text: str, *, references: str = "", task: ProjectTask | None = None
+    ) -> str:
         return await self.bridge.call(
-            wire.Enqueue(channel=self.key, thread=thread_id, key=key, text=text, references=references), _TEXT
+            wire.Enqueue(channel=self.key, thread=thread_id, key=key, text=text, references=references, task=task),
+            _TEXT,
         )
 
     async def start_queued(self, thread_id: str, receipt: str) -> str:

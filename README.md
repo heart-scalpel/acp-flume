@@ -4,7 +4,7 @@ Flume 用 LangChain 的 `create_agent` 编译 LangGraph 图，负责一轮对话
 
 ## 在 Codex 和 Web 之间协作
 
-[本机工作台](http://127.0.0.1:2028/) 把 Codex 聊天、ACP 会话和每一轮回复的去向放在一起。可以从任意 Codex 聊天请 Claude 或 agy 评审一段选定的上下文，在 Web 追问，或把某一条回复送到其他聊天。它直接连接本机配置的 ACP 程序，用 SQLite 保存会话，无需启动 Sluice 网关、Docker 或调度模型。
+[本机工作台](http://127.0.0.1:2028/) 把 Codex 聊天、ACP 会话和每一轮回复的去向放在一起。可以留在当前 Codex 聊天，委托 Claude Code、agy 或独立的 Codex ACP 在实际项目中改代码、运行测试、查证或评审，在 Web 查看结果。工作台直接连接本机配置的 ACP 程序，用 SQLite 保存会话，无需启动 Sluice 网关、Docker 或调度模型。
 
 ### 新机器快速启动
 
@@ -51,6 +51,19 @@ make docker-ps
 - 改动 `FLUME_CODEX_PATH`、`CODEX_HOME` 或助手配置后，在任务空闲时再次运行 `make docker-up`。即使只在当前终端设置变量，连接程序也会按生效配置重新启动。切换登录目录后，原目录中的聊天可能暂时不可用。
 - `make verify-compose` 会另建临时 Compose 项目，用本机 Codex CLI、隔离的用户目录、离线模型和测试 ACP 进程验证取消、双向插话、静默写入、单次综合、重启恢复和 CLI 切换。结束时仅删除这次测试的资源。
 
+### 从 Codex 委托项目任务
+
+在当前 Codex 聊天说「用 $acp-flume 让 Claude 修复这个问题并跑测试，再请 agy 验证结果」。技能从调用目录启动对应 CLI，并把同一绝对目录交给 ACP 会话。请在要操作的项目里运行技能。可以直接调用 `ask codex` 让独立的 Codex ACP 接手任务，无需新开桌面聊天。
+
+直连模板的项目任务沿用各自的原生权限、模型和推理强度。项目说明、技能、MCP 和工具由各 CLI 按自身配置加载。Flume 传递调用方的 `PATH`、`VIRTUAL_ENV`、`CONDA_PREFIX`，保留本机 CLI 的配置目录及显式设置的 `env`。不会复制整个终端环境、桌面聊天权限或全部环境密钥。服务端显式配置优先。
+
+- `ask`、`discuss` 和点名的 `post` 默认使用项目。单人结果含本机 `directory` 及 `activity`，包括助手报告的模式与工具调用数。调用数不能证明任务成功，仍需核对文件、命令和输出。续聊应使用原项目目录。同一目录的 ACP 任务串行执行，其他桌面进程仍可同时修改文件。
+- 需要原生授权时，前台返回 `awaiting_permission`。在发起聊天用 `pending` 或 `pending 请求UUID` 核对待决操作，选择 `approve 权限UUID` 或 `reject 权限UUID`。决定仅对该操作生效，不会选择永久允许。180 秒未响应则拒绝或取消。单人任务用 `wait 轮次UUID` 继续等待，可用 `cancel 轮次UUID` 停止。多人任务用 `topic 讨论UUID` 查看进度。取消不会撤销已有的改动。
+- Web 追问、网关、自动互评和 `--isolated` 不会获得项目 ACP 会话。它们使用临时目录和 `isolated` 配置。综合和回传只提供材料，不授权重复执行。绑定聊天由桌面端持有时，按桌面端提示处理权限。已存在的 Codex 聊天保留原来的权限设置。
+- 技能通过仅本机用户可访问的 Unix 套接字登记项目和处理授权。Compose 与 Web 仅收到项目标识，不能通过请求指定任意工作目录、命令或环境。模型回答可能主动包含路径和内容，工作台会照常保存这些回答。只在可信项目中使用。
+
+更新后运行 `make docker-up` 或在本机版运行 `make setup` 并重启。完全未修改的上一版直连模板会自动升级。自定义 `config.yaml` 保持原样，如需使用原生权限，请对照 [直连模板](examples/cli.yaml) 将仅针对临时目录的 `session_mode` 和额外沙箱参数移入 `isolated`。
+
 ### 实时讨论
 
 在 [Web 新建讨论](http://127.0.0.1:2028/#topic/new)，选择两到六位助手，填写问题和共同简报。也可以在任意 Codex 聊天说「用 $acp-flume 请 Claude 和 agy 实时讨论刚才的方案，只发目标和约束」。每个议题立即绑定一个新 Codex 聊天。发起聊天保留私有上下文，可继续使用。**讨论区和绑定聊天属于同一公开范围**，其中的用户发言、简报、附件、助手原文和 Codex 最终回答可供全体讨论成员阅读。
@@ -86,7 +99,7 @@ make docker-ps
 | Web 中独立新建会话 | 仅在 Web。可以选择已有 Codex 聊天，也可以为下一轮新建聊天 |
 | 点击单条回复下的「回传」 | 将该轮问题、完整回复、助手名和本机 ACP 会话链接发往指定聊天，无需重新调用助手。不会另附上下文字段，回复本身可能引用它 |
 
-回传通过 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的标准输入输出完成。已有聊天用 `thread/queue/add`，状态「已排队」表示 Codex 已确认入队，可能需要打开目标聊天才会处理。新聊天用 `thread/start` 和 `turn/start`，默认只读，优先沿用发起项目，缺少来源时使用 Flume 目录。「已发送」表示 Codex 接受了首轮，完成情况以目标聊天为准。点击回执可以直接打开对应聊天。如果连接中断，请先核对队列。系统会保留原答复，避免将同一条消息自动重发或改投。已有聊天的队列接口依赖 Codex 实验性 API，可用 `make verify-codex` 检查兼容性。
+回传通过 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的标准输入输出完成。已有聊天用 `thread/queue/add`，状态「已排队」表示 Codex 已确认入队，可能需要打开目标聊天才会处理。新聊天用 `thread/start` 和 `turn/start`。项目任务显式指定 `ask --target new` 时沿用发起目录和 Codex 原生设置，普通回传新建只读聊天。「已发送」表示 Codex 接受了首轮，完成情况以目标聊天为准。点击回执可以直接打开对应聊天。如果连接中断，请先核对队列。系统会保留原答复，避免将同一条消息自动重发或改投。已有聊天的队列接口依赖 Codex 实验性 API，可用 `make verify-codex` 检查兼容性。
 
 ### 技能命令
 
@@ -177,7 +190,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 
 ### 接入 ACP 工具
 
-在 `extensions.acp_agents` 以名字注册 Agent Client Protocol 程序。要让模型选择工具，在 `extensions.model` 配置支持工具调用的模型。[配置模板](config.example.yaml) 包含可取消注释的示例。每项设置 `command`、字符串数组 `args`、`description`、`env` 和 `timeout_seconds`。相对命令从服务启动目录解析。程序在临时目录中运行，文件参数请用绝对路径。密钥用 `env` 里的 `$NAME` 引用。
+在 `extensions.acp_agents` 以名字注册 Agent Client Protocol 程序。要让模型选择工具，在 `extensions.model` 配置支持工具调用的模型。[配置模板](config.example.yaml) 包含可取消注释的示例。每项设置 `command`、字符串数组 `args`、`description`、`env` 和 `timeout_seconds`。相对命令从服务启动目录解析。网关程序在临时目录中运行，文件参数请用绝对路径。密钥用 `env` 里的 `$NAME` 引用。
 
 | 路由 | 行为 |
 | --- | --- |
@@ -185,7 +198,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/default \
 | `acp` | 在 `agents` 里另加 `name: acp` 后启用。模型选择一个已注册的 agent 并整理任务，直接返回子进程结果。缺少调用、未知 agent、超时或半截回复都会失败 |
 | 与 ACP agent 同名的路由 | 在 `agents` 里显式声明，例如 `name: agy`。将原始问题直接交给指定 CLI，跳过调度模型。保留名称为 `default`、`acp`、`insights` |
 
-模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。Sluice 路由和单次 CLI 调用每次新建进程与会话。所有入口都拒绝权限申请，不提供文件和终端接口。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
+模型只看到工具描述和可选名称。命令、参数和环境由服务端绑定。只注册可信的本地程序，临时目录不提供系统级隔离。Sluice 路由和单次 CLI 调用每次新建进程与会话，拒绝交互授权。项目任务可以使用各助手自带的文件和终端工具，授权在发起聊天处理。仅收集当前会话的文本答复，成功时要求 `end_turn`。服务限制由 `limits.max_tool_chars` 和 128,000 字符上限中较小者决定，超限直接失败。
 
 运行 `make doctor` 验证配置，再重启服务。将 `limits.tool_timeout` 设得略高于 ACP 的 `timeout_seconds`，路由超时还要留出模型调用时间。`acp` 和同名直连路由都需要 `max_tool_calls >= 1`。`acp` 还需要 `max_model_calls >= 2` 预留收尾预算，成功时只调用一次调度模型。
 
@@ -218,7 +231,7 @@ curl -fsSN http://127.0.0.1:2027/api/runs/stream/agy \
   -d '{"platform_input":{"query":"只回复 AGY_READY"},"business_input":{}}'
 ```
 
-示例为每次调用新建临时目录。通过 `session_mode` 让 Codex 进入 `read-only`，Claude 和 Antigravity 进入 `plan`，确认模式后才发送任务。Antigravity 还启用了终端沙箱并关闭遥测。未配置模式的 agent 使用其默认值。CLI 仍会使用本机账号和服务商配置，任务可能发送到远程模型，请勿传入未授权的数据。
+通过 `server.cli` 或网关调用时，直连示例为每次调用新建临时目录，通过 `isolated.session_mode` 让 Codex 进入 `read-only`，Claude 和 Antigravity 进入 `plan`。Antigravity 的 `isolated.args` 额外启用终端沙箱。Codex 技能的项目任务使用外层配置，未指定 `session_mode` 时保留 CLI 原生模式。CLI 仍会使用本机账号和服务商配置，任务可能发送到远程模型，请勿传入未授权的数据。
 
 ### 选择模型和推理强度
 

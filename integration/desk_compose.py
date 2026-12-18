@@ -16,6 +16,7 @@ import pytest
 from integration.conftest import HEADERS
 from server.desk.codex import Codex
 from server.desk.models import Exchange, Topic, uid
+from server.desk.projects import Snapshot
 from server.stack.manage import _wait
 from tests.codex_peer import OTHER
 from tests.desk_server import local_codex
@@ -81,8 +82,46 @@ def stack(tmp_path: Path, local_model: list[bytes]) -> Iterator[tuple[int, int, 
         subprocess.run(["docker", "image", "rm", name + ":local"], env=env, check=False, timeout=30)
 
 
+def project_skill(port: int, env: dict[str, str]) -> None:
+    directory = Path(env["CODEX_HOME"]) / "project with spaces"
+    tools = directory / "bin"
+    tools.mkdir(parents=True)
+    executable = tools / "fixture-tool"
+    executable.write_text("#!/bin/sh\necho project\n")
+    executable.chmod(0o700)
+    caller = {
+        **env,
+        "CODEX_THREAD_ID": uid(),
+        "FLUME_DESK_MODE": "auto",
+        "PATH": f"{tools}:{env['PATH']}",
+        "VIRTUAL_ENV": str(directory),
+        "CONDA_PREFIX": "conda",
+    }
+
+    def skill(*args: str) -> bytes:
+        return subprocess.run(
+            [str(ROOT / "skills/acp-flume/scripts/flume"), "--port", str(port), *args],
+            input=b"project-tool\n",
+            cwd=directory,
+            env=caller,
+            stdout=subprocess.PIPE,
+            timeout=25,
+            check=True,
+        ).stdout
+
+    turn = json.loads(skill("ask", "claude"))
+    assert turn["status"] == "awaiting_permission"
+    snapshot = Snapshot.model_validate_json(skill("pending", turn["turn_id"]))
+    assert len(snapshot.pending) == 1 and snapshot.directory == str(directory)
+    assert json.loads(skill("approve", snapshot.pending[0].id))["allowed_once"]
+    done = json.loads(skill("wait", turn["turn_id"]))
+    assert done["answer"] == f"ran|{directory}" and done["activity"][0]["tools"] == {"execute": 1}
+    assert (directory / "proof").read_text() == f"project|{directory}|conda\n"
+
+
 async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_model: list[bytes]) -> None:
     port, api, env = stack
+    await asyncio.to_thread(project_skill, port, env)
     async with (
         httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}/api/", headers={"X-Flume-Client": "1"}, trust_env=False, timeout=30

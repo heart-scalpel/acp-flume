@@ -4,7 +4,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated
 
@@ -83,12 +83,15 @@ async def local_only(request: Request, call_next: RequestResponseEndpoint) -> Re
     return response
 
 
-def build_app(options: Options, concurrency: dict[str, int], database: Path, codex: Codex) -> FastAPI:
+def build_app(
+    options: Options, concurrency: dict[str, int], database: Path, codex: Codex, *, listen: bool = False
+) -> FastAPI:
     @asynccontextmanager
     async def local() -> AsyncIterator[Desk]:
         desk = Desk.local(options, concurrency, Store(database), codex)
         try:
-            yield desk
+            async with codex.projects.listen() if listen else nullcontext():
+                yield desk
         finally:
             await desk.close()
 
@@ -200,4 +203,6 @@ def create_app(database: Path, port: int) -> FastAPI:
     options = Options.parse(config, settings)
     concurrency = {a.name: a.max_concurrency or 1 for a in config.agents if a.enabled}
     enabled = {k: v for k, v in options.acp_agents.items() if k in concurrency}
-    return build_app(options.model_copy(update={"acp_agents": enabled}), concurrency, database, Codex(port=port))
+    return build_app(
+        options.model_copy(update={"acp_agents": enabled}), concurrency, database, Codex(port=port), listen=True
+    )

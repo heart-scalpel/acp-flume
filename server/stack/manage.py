@@ -18,6 +18,7 @@ import httpx
 from acp.transports import default_environment
 from pydantic import TypeAdapter
 
+from acp_flume.acp import project_environment
 from server.config import Options
 from server.desk.codex import Codex
 from server.desk.models import DEFAULT_PORT, READY
@@ -68,6 +69,7 @@ def _worker_version(build_digest: str, options: Options, public: PublicConfig) -
         "routes": public.hello("desk").config,
         "options": options.model_dump(mode="json"),
         "acp_environment": default_environment(),
+        "project_environment": project_environment(),
         "overrides": {
             name: {key: value.get_secret_value() for key, value in agent.env.items()}
             for name, agent in options.acp_agents.items()

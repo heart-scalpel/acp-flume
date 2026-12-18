@@ -1,5 +1,6 @@
 """Validate first-run configuration without relying on a developer's CLI installations."""
 
+import hashlib
 import socket
 import sys
 from pathlib import Path
@@ -74,6 +75,20 @@ def test_quickstart_preserves_custom_configuration(checkout: Path) -> None:
     setup.configure(checkout)
     assert config.read_text() == "my own routes"
     assert (checkout / ".env").read_bytes() == env
+
+
+def test_quickstart_upgrades_only_the_unmodified_previous_template(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = checkout / "config.yaml"
+    config.write_bytes(b"previous")
+    monkeypatch.setattr(setup, "_PREVIOUS_TEMPLATE", hashlib.sha256(config.read_bytes()).hexdigest())
+    monkeypatch.setattr(setup, "_supports_discussions", lambda program: True)
+    setup.configure(checkout)
+    assert config.read_text() == "direct"
+    config.write_bytes(b"previous\n# local overrides")
+    setup.configure(checkout)
+    assert config.read_bytes() == b"previous\n# local overrides"
 
 
 def test_incompatible_explicit_cli_leaves_configuration_intact(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:

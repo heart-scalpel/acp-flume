@@ -13,6 +13,7 @@ from server.desk.models import (
     Exchange,
     Failure,
     Id,
+    ProjectTask,
     Thread,
     Threads,
     Title,
@@ -33,6 +34,7 @@ class Hello(Contract):
 
 
 class Review(Contract):
+    task: ProjectTask | None = None
     op: Literal["review"] = "review"
     agent: AgentName
     session: Id
@@ -41,6 +43,7 @@ class Review(Contract):
 
 
 class Discuss(Contract):
+    task: ProjectTask | None = None
     op: Literal["discuss"] = "discuss"
     agent: AgentName
     text: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, pattern=r"\S", repr=False)
@@ -78,6 +81,7 @@ class Close(Session):
 
 
 class Create(Session):
+    task: ProjectTask | None = None
     op: Literal["create"] = "create"
     title: Title
     origin: Id | None
@@ -106,6 +110,7 @@ class Queue(Bound):
 
 
 class Enqueue(Bound):
+    task: ProjectTask | None = None
     op: Literal["enqueue"] = "enqueue"
     key: Id
     text: str = Field(min_length=1, max_length=32_000, repr=False)

@@ -57,8 +57,14 @@ def main() -> None:
                 for i, label in TITLES.items()
                 if i in ids and (params.get("searchTerm") or "") in label
             ]
+        elif method == "thread/read":
+            assert history.is_file() and not params["includeTurns"]
+            result["thread"] = {"id": tid, "cwd": str((root / "native-project").resolve())}
         elif method == "thread/start":
-            assert params["sandbox"] == "read-only" and not params["ephemeral"]
+            if (root / "native-project").is_dir() and params["cwd"] == str((root / "native-project").resolve()):
+                assert params == {"cwd": str((root / "native-project").resolve()), "ephemeral": False}
+            else:
+                assert params["sandbox"] == "read-only" and not params["ephemeral"]
             tid = CREATED if not (root / f"{CREATED}.jsonl").exists() else str(uuid4())
             (root / f"{tid}.jsonl").touch()
             if (root / "drop-create").exists():
@@ -95,6 +101,18 @@ def main() -> None:
                     completed = time.time_ns() // 1_000_000
                     stamp = completed // 1000
                     text = params["input"][0]["text"]
+                    if "native-approval-case" in text:
+                        item = {"type": "userMessage", "clientId": params["clientUserMessageId"]}
+                        identity = {"threadId": tid, "turnId": "native-turn"}
+                        send(method="item/started", params={**identity, "item": item})
+                        for turn_id, expected in (("foreign-turn", "decline"), ("native-turn", "accept")):
+                            command = {"command": "fixture-tool", "availableDecisions": ["accept", "decline"]}
+                            send(
+                                id="confirm",
+                                method="item/commandExecution/requestApproval",
+                                params={**identity, "turnId": turn_id, "itemId": "exec", **command},
+                            )
+                            assert json.loads(input())["result"]["decision"] == expected
                     if (root / "edit-queue").exists():
                         params["input"][0]["text"] = "edited in desktop"
                     answer = SYNTHESIS if "查看实时讨论" in text else f"回复 {text}"

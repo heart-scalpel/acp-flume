@@ -22,9 +22,10 @@ export function nameOf(agent: string) {
 
 export function modeOf(agent: Agent) {
   if (agent.model) return agent.model
-  if (agent.mode === "read-only") return "只读模式"
-  if (agent.mode === "plan") return "规划模式"
-  return agent.mode ?? "默认模式"
+  const mode = agent.isolated_mode ?? agent.mode
+  if (mode === "read-only") return "只读模式"
+  if (mode === "plan") return "规划模式"
+  return mode ?? "默认模式"
 }
 
 export function AgentIcon({ agent, size = 20 }: { agent: string; size?: number }) {

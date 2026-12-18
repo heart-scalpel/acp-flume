@@ -12,7 +12,7 @@ function runSkill(thread: string, args: string[], input = ""): unknown {
   const skill = resolve("../skills/acp-flume/scripts/flume")
   const result = execFileSync(skill, ["--port", "21728", ...args], {
     input,
-    cwd: "../..",
+    cwd: "../tests",
     encoding: "utf8",
     env: { ...process.env, CODEX_THREAD_ID: thread, FLUME_DESK_MODE: "auto" },
     stdio: ["pipe", "pipe", "pipe"],
@@ -115,6 +115,8 @@ test("Codex tool to live Web and back, even when the user moves to a different s
   runSkill(origin, ["ask", "claude", "--title", "跨聊天联动"], "对比这两种方法\n仅带必要背景")
   await page.locator(".side-item").filter({ hasText: "跨聊天联动" }).click()
   await expect(page.getByText("发起聊天已接收")).toBeVisible()
+  await expect(page.getByText("来自 Codex · 项目任务")).toBeVisible()
+  await expect(page.getByPlaceholder(/在临时目录中追问/)).toBeVisible()
   await expect(page.getByRole("link", { name: "打开发起聊天" })).toHaveAttribute(
     "href",
     `codex://threads/${origin}`,
@@ -346,6 +348,7 @@ test("Start and continue the same discussion via the Codex skill", async ({ page
   const args = ["discuss", "claude", "agy", "--title", "来自技能的讨论", "--request-id", request]
   runSkill(origin, args, "讨论任务\n必要背景")
   await page.locator(".side-item").filter({ hasText: "来自技能的讨论" }).click()
+  await expect(page.getByText("Codex · 项目任务 · 点名 全体助手")).toBeVisible()
   await expect(page.getByRole("heading", { name: "Codex 综合" })).toHaveCount(1, { timeout: 10000 })
   const chat = await page.getByRole("link", { name: "打开 Codex" }).getAttribute("href")
   if (!chat) throw new Error("missing Codex link")

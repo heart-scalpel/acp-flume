@@ -66,7 +66,7 @@ async def run(opts: Options, spec: PublicConfig, codex: Codex, state: Path) -> N
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, shutdown.set)
-    async with asyncio.TaskGroup() as tasks:
+    async with codex.projects.listen(), asyncio.TaskGroup() as tasks:
         desk = tasks.create_task(connect("desk", opts, spec, codex, state / "bindings"))
         gateway = tasks.create_task(connect("gateway", opts, spec, codex, state / "bindings"))
         while not shutdown.is_set() and await asyncio.to_thread((state / "run").is_file):

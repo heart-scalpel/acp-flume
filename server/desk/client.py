@@ -32,6 +32,7 @@ from .models import (
     session_url,
     topic_url,
 )
+from .projects import Decide, Inspect, Register, Toolchain, control
 
 ROOT = Path(__file__).resolve().parents[2]
 STACK_PORT = ROOT / ".local/stack/desk.port"
@@ -108,11 +109,25 @@ def _body(response: httpx.Response) -> bytes:
     return response.content
 
 
-def _done(client: httpx.Client, turn: Exchange) -> Exchange:
-    key = turn.request.id
-    while turn.status == "running" or any(d.status == "sending" for d in turn.deliveries):
-        turn = Exchange.model_validate_json(_body(client.get(f"turns/{key}?wait=true")))
-    return turn
+def _project(args: argparse.Namespace, thread: str, agents: list[str]) -> str | None:
+    if args.isolated or not agents:
+        return None
+    registration = Register(
+        request=args.request_id,
+        thread=thread,
+        agents=agents,
+        new_thread=args.action == "discuss" or (args.action == "ask" and args.target == "new"),
+        directory=os.environ.get("FLUME_CALLER_CWD", os.getcwd()),
+        toolchain=Toolchain(
+            path=os.getenv("FLUME_CALLER_PATH"),
+            virtual_env=os.getenv("FLUME_CALLER_VIRTUAL_ENV") or None,
+            conda_prefix=os.getenv("FLUME_CALLER_CONDA_PREFIX") or None,
+        ),
+    )
+    registered = control(args.port, registration)
+    if not registered.project:
+        raise RuntimeError("本机项目未确认，任务未提交。")
+    return registered.project
 
 
 def _visible(session: Session, thread: str) -> list[Exchange]:
@@ -142,6 +157,7 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
             id=args.request_id,
             source_thread=thread,
             members=args.members,
+            project=_project(args, thread, args.members),
             title=args.title,
             hosted=args.host,
             question=question,
@@ -161,8 +177,10 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
         topic = Topic.model_validate_json(_body(client.get(path)))
         if args.action == "post":
             question, context = _input()
+            members = topic.info.members if args.to in ("all", "reviewers") else [args.to]
             note = Note(
                 id=args.request_id,
+                project=_project(args, thread, members if args.to != "none" else []),
                 to=args.to,
                 source_thread=thread,
                 epoch=len(topic.rounds),
@@ -214,6 +232,14 @@ def _discussion(args: argparse.Namespace, client: httpx.Client, thread: str) -> 
 
 
 def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
+    if args.action == "pending":
+        print(control(args.port, Inspect(thread=thread, request=args.request)).model_dump_json(exclude_none=True))
+        return
+    if args.action in ("approve", "reject"):
+        decision = Decide(thread=thread, permission=args.permission, allow=args.action == "approve")
+        control(args.port, decision)
+        print(json.dumps({"permission": decision.permission, "allowed_once": decision.allow}))
+        return
     if args.action in ("discuss", "topic", "post", "host"):
         _discussion(args, client, thread)
         return
@@ -221,7 +247,17 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
         matches = Threads.model_validate_json(_body(client.get("threads", params={"q": args.search})))
         print(matches.model_dump_json())
         return
-    if args.action in ("sessions", "read", "deliver"):
+    if args.action in ("wait", "cancel"):
+        key = TypeAdapter(Id).validate_python(args.turn, strict=True)
+        response = client.get(f"turns/{key}")
+        waiting = Exchange.model_validate_json(_body(response))
+        if waiting.request.source_thread != thread:
+            raise RuntimeError("这项任务不属于当前发起聊天。")
+        if args.action == "cancel":
+            cancelled = Exchange.model_validate_json(_body(client.post(f"turns/{key}/cancel")))
+            print(json.dumps({"turn_id": key, "status": cancelled.status}))
+            return
+    elif args.action in ("sessions", "read", "deliver"):
         workspace = Workspace.model_validate_json(_body(client.get("workspace", params={"thread": thread})))
         if args.action == "sessions":
             print(workspace.model_dump_json())
@@ -245,6 +281,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
             id=args.request_id,
             source_thread=thread,
             agent=args.agent,
+            project=_project(args, thread, [args.agent]),
             question=question,
             context=context,
             session_id=args.session,
@@ -254,12 +291,22 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
         response = client.post("turns", json=ask.model_dump())
     turn = Exchange.model_validate_json(_body(response))
     base = session_url(args.port, turn.session_id)
-    info = {"url": base, "session_id": turn.session_id, "turn_id": turn.request.id}
-    if args.background:
+    info: dict[str, object] = {"url": base, "session_id": turn.session_id, "turn_id": turn.request.id}
+    if args.action != "wait" and args.background:
         print(json.dumps(info))
         return
     print(json.dumps(info), file=sys.stderr, flush=True)
-    turn = _done(client, turn)
+    project = turn.request.project and args.action in ("ask", "wait")
+    while turn.status == "running" or any(d.status == "sending" for d in turn.deliveries):
+        if project:
+            state = control(args.port, Inspect(thread=thread, request=turn.request.id))
+            if state.pending:
+                print(json.dumps({**info, "status": "awaiting_permission", **state.model_dump(exclude_none=True)}))
+                return
+        turn = Exchange.model_validate_json(_body(client.get(f"turns/{turn.request.id}?wait=true")))
+    if project:
+        state = control(args.port, Inspect(thread=thread, request=turn.request.id))
+        info.update(state.model_dump(exclude_none=True, exclude={"pending"}))
     if turn.status != "completed":
         raise RuntimeError(turn.error or "本轮已取消。")
     print(
@@ -274,7 +321,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
         ),
         flush=True,
     )
-    if turn.destination == "inline" and args.action == "ask":
+    if turn.destination == "inline" and args.action in ("ask", "wait"):
         _body(client.post(f"turns/{turn.request.id}/receive"))
     if turn.deliveries and turn.deliveries[-1].status in ("failed", "unknown"):
         raise RuntimeError("回答已保存，回传未确认。请先核对目标聊天。")
@@ -292,6 +339,11 @@ def main() -> None:
     ask.add_argument("--title")
     ask.add_argument("--target", help="new or a specific Codex thread UUID")
     actions.add_parser("sessions")
+    actions.add_parser("pending", help="Show project approvals for this Codex chat").add_argument("request", nargs="?")
+    for action in ("approve", "reject"):
+        actions.add_parser(action, help="Resolve one pending permission").add_argument("permission")
+    for action in ("wait", "cancel"):
+        actions.add_parser(action, help="Follow or stop an existing task, without reissuing it").add_argument("turn")
     discuss = actions.add_parser("discuss", help="Open one live discussion and a new Codex thread")
     discuss.add_argument("members", nargs="+")
     discuss.add_argument("--title")
@@ -302,6 +354,10 @@ def main() -> None:
     post.add_argument("--change", action="store_true", help="Mark a change to the shared requirements")
     host = actions.add_parser("host", help="Delegate two peer reviews, pause or resume the existing delegation")
     host.add_argument("operation", choices=["start", "pause", "resume"])
+    for cmd in (ask, discuss, post):
+        cmd.add_argument(
+            "--isolated", action="store_true", help="Use the disposable ACP workspace and its configured mode"
+        )
     for cmd in (inspect, post, host):
         cmd.add_argument("topic", nargs="?")
     for cmd in (discuss, post):

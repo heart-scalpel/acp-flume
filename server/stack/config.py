@@ -67,7 +67,7 @@ def local_config(port: int) -> tuple[Options, PublicConfig]:
             spec = opts.acp_agents[item.name]
             routes.append(
                 Route(
-                    agent=Agent(name=item.name, mode=spec.session_mode, model=spec.model),
+                    agent=Agent.from_spec(item.name, spec),
                     route=item.effective_route,
                     timeout=item.timeout_seconds or config.runtime.default_timeout_seconds,
                     concurrency=item.max_concurrency or 1,

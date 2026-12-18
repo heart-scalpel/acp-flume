@@ -318,6 +318,7 @@ function ThreadLog({
       const target = note.to === "all" || note.to === "reviewers" ? "全体助手" : nameOf(note.to)
       const label = note.to === "none" ? "仅发布" : `点名 ${target}`
       const source = post.stage ? `主持 · 互评 ${post.stage}/2` : note.source_thread ? "Codex" : "Web"
+      const projectLabel = note.project ? " · 项目任务" : ""
       if (post.dispatch) jobs.set(post.dispatch.id, { kind: post.stage ? "host" : "post", round: index + 1 })
       add(
         post.created_at,
@@ -333,7 +334,7 @@ function ThreadLog({
             text={note.question}
             context={note.context}
             when={post.created_at}
-            label={`${source} · ${label}${note.change ? " · 更新共同要求" : ""}`}
+            label={`${source}${projectLabel} · ${label}${note.change ? " · 更新共同要求" : ""}`}
           />
           {post.dispatch && post.dispatch.status !== "completed" && (
             <p className="delivery-note">

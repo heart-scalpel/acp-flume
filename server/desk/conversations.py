@@ -2,14 +2,16 @@
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Callable
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from weakref import WeakValueDictionary
 
 from acp_flume.acp import MAX_PROMPT_CHARS, ACPConversation, open_conversation
 from server.config import Options
 
-from .models import Exchange
+from .models import Exchange, ProjectTask
+from .projects import NativeRun, Projects, Toolchain
 
 
 def prompt(turn: Exchange, recent: list[Exchange]) -> str:
@@ -37,11 +39,14 @@ def prompt(turn: Exchange, recent: list[Exchange]) -> str:
 class _Live:
     stack: AsyncExitStack
     conversation: ACPConversation
+    project: tuple[str, str, Toolchain] | None
     expiry: asyncio.TimerHandle | None = None
 
 
 class Conversations:
-    def __init__(self, options: Options, concurrency: dict[str, int]) -> None:
+    def __init__(self, options: Options, concurrency: dict[str, int], projects: Projects) -> None:
+        self.projects = projects
+        self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.options = options
         self.idle: OrderedDict[str, _Live] = OrderedDict()
         self.closing: set[asyncio.Task[None]] = set()
@@ -61,34 +66,69 @@ class Conversations:
             self._expire(key)
         await asyncio.gather(*self.closing)
 
-    async def discuss(self, agent: str, text: str, on_text: Callable[[str], None]) -> str:
-        # The public log is the entire conversation. An idle private ACP session
-        # would add history that another reviewer (or a cold start) never saw.
-        spec = self.options.acp_agents[agent]
-        limits = self.options.limits
-        async with (
-            asyncio.timeout(min(spec.timeout_seconds, limits.tool_timeout)),
-            self.slots[agent],
-            self.capacity,
-            open_conversation(spec, max_chars=limits.max_tool_chars) as conversation,
-        ):
-            return await conversation.prompt(text, on_text=on_text, max_input_chars=MAX_PROMPT_CHARS)
+    @asynccontextmanager
+    async def _slot(self, agent: str, task: ProjectTask | None) -> AsyncIterator[NativeRun | None]:
+        run = self.projects.take(task, agent) if task else None
+        timeout = min(self.options.acp_agents[agent].timeout_seconds, self.options.limits.tool_timeout)
+        # Only project launches can share a writable directory. Never reuse a
+        # project process (or its remembered approvals) for an unscoped request.
+        async with asyncio.timeout(timeout), AsyncExitStack() as stack:
+            if run:
+                await stack.enter_async_context(self.locks.setdefault(run.task.project, asyncio.Lock()))
+                stack.callback(run.cancel_prompts)
+            await stack.enter_async_context(self.slots[agent])
+            await stack.enter_async_context(self.capacity)
+            yield run
 
-    async def run(self, agent: str, session: str, question: str, cold: str, on_text: Callable[[str], None]) -> str:
+    def _open(self, agent: str, run: NativeRun | None) -> AbstractAsyncContextManager[ACPConversation]:
         spec = self.options.acp_agents[agent]
-        limits = self.options.limits
+        return open_conversation(
+            run.toolchain.configure(spec) if run else spec,
+            max_chars=self.options.limits.max_tool_chars,
+            project=run.directory if run else None,
+        )
+
+    async def discuss(
+        self, agent: str, text: str, on_text: Callable[[str], None], *, task: ProjectTask | None = None
+    ) -> str:
+        # Independent agents share only the public record, never a private ACP session.
+        async with (
+            self._slot(agent, task) as run,
+            self._open(agent, run) as conversation,
+        ):
+            if run:
+                run.mode = conversation.mode
+            return await conversation.prompt(text, on_text=on_text, max_input_chars=MAX_PROMPT_CHARS, interaction=run)
+
+    async def run(
+        self,
+        agent: str,
+        session: str,
+        question: str,
+        cold: str,
+        on_text: Callable[[str], None],
+        *,
+        task: ProjectTask | None = None,
+    ) -> str:
         key = f"{agent}:{session}"
-        async with asyncio.timeout(min(spec.timeout_seconds, limits.tool_timeout)), self.slots[agent], self.capacity:
+        async with self._slot(agent, task) as run:
+            # Switching between Web and Codex invalidates both the old privileges
+            # and its cached history. Rebuild from the latest successful exchanges.
+            project = (run.task.thread, run.task.project, run.toolchain) if run else None
+            if key in self.idle and self.idle[key].project != project:
+                self._expire(key)
             live = self.idle.pop(key, None)
             if live is None:
                 question = cold
                 stack = AsyncExitStack()
-                conversation = await stack.enter_async_context(open_conversation(spec, max_chars=limits.max_tool_chars))
-                live = _Live(stack, conversation)
+                conversation = await stack.enter_async_context(self._open(agent, run))
+                live = _Live(stack, conversation, project)
             elif live.expiry:
                 live.expiry.cancel()
+            if run:
+                run.mode = live.conversation.mode
             try:
-                answer = await live.conversation.prompt(question, on_text=on_text)
+                answer = await live.conversation.prompt(question, on_text=on_text, interaction=run)
             except BaseException:
                 await live.stack.aclose()
                 raise

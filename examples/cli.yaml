@@ -1,6 +1,7 @@
 # 只用 ACP 直连，无需调度模型。只有 Codex 和 Claude 需要 make install-acp。
 # 保留已登录的 CLI 和下方同名路由。default_agent 需指向其中一个。
-# model 和 reasoning_effort 留为 null 时沿用 CLI 默认值。用以下命令查看当前账号可用的值。
+# Codex 技能在实际项目中沿用 CLI 原生模式、模型和推理强度。
+# isolated 仅用于没有项目委托的入口，如网关和独立 Web 请求。
 # uv run --locked --env-file .env -m server.cli agy --list-models
 # uv run --locked --env-file .env -m server.cli agy --list-models --model <模型ID>
 config_version: 1
@@ -14,7 +15,8 @@ extensions:
       description: Codex CLI
       env:
         CODEX_PATH: $FLUME_CODEX_PATH
-      session_mode: read-only
+      isolated:
+        session_mode: read-only
       model: null
       reasoning_effort: null
       timeout_seconds: 600
@@ -23,15 +25,18 @@ extensions:
       description: Claude Code
       env:
         CLAUDE_CODE_EXECUTABLE: $FLUME_CLAUDE_PATH
-      session_mode: plan
+      isolated:
+        session_mode: plan
       model: null
       reasoning_effort: null
       timeout_seconds: 600
     agy:
       command: agy
-      args: ["acp", "--sandbox", "--disable-telemetry"]
+      args: ["acp", "--disable-telemetry"]
       description: Google Antigravity CLI（谷歌反重力）
-      session_mode: plan
+      isolated:
+        args: ["acp", "--sandbox", "--disable-telemetry"]
+        session_mode: plan
       model: null
       reasoning_effort: null
       timeout_seconds: 600

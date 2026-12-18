@@ -105,6 +105,7 @@ export function Conversation({
   const input = useRef<HTMLTextAreaElement>(null)
   const { question, context, agent, route } = draft
   const latest = session?.turns.at(-1)
+  const hasProject = session?.turns.some((turn) => turn.request.project)
   const running = latest?.status === "running"
   const disabled = !agents.some((a) => a.name === agent)
   const update = (changes: Partial<Draft>) => {
@@ -235,7 +236,11 @@ export function Conversation({
             disabled={disabled || submit.isPending}
             onChange={(e) => update({ question: e.target.value })}
             placeholder={
-              session ? `继续向 ${nameOf(agent)} 提问…` : `向 ${nameOf(agent)} 提问，或描述你想解决的问题…`
+              hasProject
+                ? "在临时目录中追问。要继续操作项目，请回到 Codex。"
+                : session
+                  ? `继续向 ${nameOf(agent)} 提问…`
+                  : `向 ${nameOf(agent)} 提问，或描述你想解决的问题…`
             }
           />
           <div className="actions">

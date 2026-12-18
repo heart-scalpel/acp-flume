@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from acp_flume.acp import AgentName
+from acp_flume.acp import ACPAgent, AgentName
 
 DEFAULT_PORT = 2028
 MAX_REFERENCE_BYTES = 900_000
@@ -15,6 +15,7 @@ MAX_POINTS = 5
 READY: dict[str, str | int] = {"service": "acp-flume", "version": 1}
 
 type Id = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")]
+type ProjectId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 type Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"\S")]
 type Target = Literal["new"] | Id
 type Destination = Literal["inline", "web"] | Target
@@ -33,6 +34,13 @@ class Agent(Contract):
     name: AgentName
     mode: str | None
     model: str | None
+    isolated_mode: str | None = None
+
+    @classmethod
+    def from_spec(cls, name: str, spec: ACPAgent) -> Self:
+        return cls(
+            name=name, mode=spec.session_mode, model=spec.model, isolated_mode=spec.without_project().session_mode
+        )
 
 
 class Thread(Contract):
@@ -45,14 +53,39 @@ class Threads(Contract):
     cursor: str | None
 
 
+class ProjectTask(Contract):
+    """A reference to a local launch. The host alone holds its working directory."""
+
+    id: Id
+    thread: Id
+    project: ProjectId
+
+
 class Prompt(Contract):
     id: Id
     question: str = Field(min_length=1, max_length=8000, pattern=r"\S", repr=False)
     context: str = Field(default="", max_length=8000, repr=False)
     source_thread: Id | None = None
+    project: ProjectId | None = None
+
+    def project_task(self) -> ProjectTask | None:
+        if self.project and self.source_thread:
+            return ProjectTask(id=self.id, thread=self.source_thread, project=self.project)
+        return None
+
+    def check_project(self, previous: str | None) -> None:
+        if self.project and previous and previous != self.project:
+            raise Problem(409, "project_mismatch", "当前目录与原项目不同。请切回原目录或新开会话。")
+
+    def interruption(self, fallback: str) -> str:
+        if self.project:
+            return "项目任务中断，可能已有改动。请先核对项目和原任务，避免重复执行。"
+        return fallback
 
     @model_validator(mode="after")
     def valid_text(self) -> Self:
+        if self.project and not self.source_thread:
+            raise ValueError("A project task requires an originating Codex thread")
         if "\x00" in self.question + self.context or len(self.question) + len(self.context) > 15_000:
             raise ValueError("Invalid task or context")
         return self

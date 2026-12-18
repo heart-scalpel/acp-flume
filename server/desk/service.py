@@ -7,6 +7,7 @@ from typing import Literal
 
 from server.config import Options
 
+from .codex import Codex
 from .conversations import Conversations, prompt
 from .discussion import Discussions
 from .models import Agent, Ask, Delivery, Exchange, Problem, Return, Session, Thread, Workspace
@@ -18,13 +19,11 @@ logger = logging.getLogger(__name__)
 
 class Desk:
     @classmethod
-    def local(cls, options: Options, concurrency: dict[str, int], store: Store, codex: Desktop) -> "Desk":
+    def local(cls, options: Options, concurrency: dict[str, int], store: Store, codex: Codex) -> "Desk":
         agents = [
-            Agent(name=name, mode=spec.session_mode, model=spec.model)
-            for name, spec in options.acp_agents.items()
-            if options.limits.max_tool_calls
+            Agent.from_spec(name, spec) for name, spec in options.acp_agents.items() if options.limits.max_tool_calls
         ]
-        return cls(store, agents, Conversations(options, concurrency), codex)
+        return cls(store, agents, Conversations(options, concurrency, codex.projects), codex)
 
     def __init__(self, store: Store, agents: list[Agent], pool: Reviewers, codex: Desktop) -> None:
         self.store = store
@@ -114,7 +113,12 @@ class Desk:
 
     async def review(self, turn: Exchange, preview: Callable[[str], None], history: list[Exchange]) -> str:
         return await self.pool.run(
-            turn.request.agent, turn.session_id, prompt(turn, []), prompt(turn, history), preview
+            turn.request.agent,
+            turn.session_id,
+            prompt(turn, []),
+            prompt(turn, history),
+            preview,
+            task=turn.request.project_task(),
         )
 
     async def _run(self, turn: Exchange) -> None:
@@ -137,6 +141,7 @@ class Desk:
                 if isinstance(exc, TimeoutError)
                 else "未收到完整回复，请检查助手登录和配置。"
             )
+            detail = exc.failure.message if isinstance(exc, Problem) else turn.request.interruption(detail)
             self.save(turn.model_copy(update={"status": "failed", "error": detail}))
         else:
             completed = turn.model_copy(update={"status": "completed", "answer": answer})
@@ -157,7 +162,8 @@ class Desk:
         return self.store.get(key)
 
     async def result(self, key: str, wait: bool) -> Exchange:
-        deadline = asyncio.get_running_loop().time() + 15
+        # Let the skill check host-only permission requests while the native turn is live.
+        deadline = asyncio.get_running_loop().time() + (1 if self.store.get(key).request.project else 15)
         while True:
             turn = self.store.get(key)
             if not wait:

@@ -1,5 +1,6 @@
 """Prepare the local CLI template for a new checkout without copying machine state."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -9,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 _METHODS = ("InjectItems", "QueueAdd", "QueueDelete", "QueueList", "QueueStart", "TurnsList")
+# Upgrade only the exact previous quickstart template. Hand-edited modes are intentional.
+_PREVIOUS_TEMPLATE = "39cd1539e31d69938546c173bc66afd4d2ab09e79718672b91c2d023e634c1eb"
 
 
 def _supports_discussions(executable: str) -> bool:
@@ -49,7 +52,10 @@ def configure(root: Path) -> None:
     config = root / "config.yaml"
     template = (root / "examples/cli.yaml").read_bytes()
     existing = config.read_bytes() if config.exists() else None
-    if existing not in (None, template, (root / "config.example.yaml").read_bytes()) or config.is_symlink():
+    generated = existing is not None and hashlib.sha256(existing).hexdigest() == _PREVIOUS_TEMPLATE
+    if config.is_symlink() or (
+        not generated and existing not in (None, template, (root / "config.example.yaml").read_bytes())
+    ):
         print("保留自定义 config.yaml。请确认已启用至少两个评审助手。")
         return
     if not shutil.which("agy"):

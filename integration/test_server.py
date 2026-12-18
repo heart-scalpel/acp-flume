@@ -95,8 +95,14 @@ async def test_cli_example_starts_without_a_routing_model(cli_service: Settings,
     assert all(spec.model is None and spec.reasoning_effort is None for spec in options.acp_agents.values())
     agy = options.acp_agents["agy"]
     assert agy.command == str(tmp_path / "agy")
-    assert agy.args == ("acp", "--sandbox", "--disable-telemetry")
-    assert agy.session_mode == "plan" and not agy.env
+    assert agy.args == ("acp", "--disable-telemetry") and not agy.env
+    assert all(spec.session_mode is None for spec in options.acp_agents.values())
+    assert agy.without_project().args == ("acp", "--sandbox", "--disable-telemetry")
+    assert {name: spec.without_project().session_mode for name, spec in options.acp_agents.items()} == {
+        "codex": "read-only",
+        "claude": "plan",
+        "agy": "plan",
+    }
     assert agy.timeout_seconds < options.limits.tool_timeout
     async with gateway_client(create_app(cli_service)) as client:
         assert (await client.get("/ready")).json() == {"status": "ready"}

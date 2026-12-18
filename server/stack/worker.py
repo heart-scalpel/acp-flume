@@ -27,7 +27,7 @@ class Worker:
         self.codex = codex
         self.bindings = bindings
         self.enabled = {r.agent.name: r.concurrency for r in spec.routes}
-        self.pool = Conversations(opts, self.enabled)
+        self.pool = Conversations(opts, self.enabled, codex.projects)
         self.direct = (
             {r.agent.name: DirectAgent(opts, r.agent.name) for r in spec.routes} if service == "gateway" else {}
         )
@@ -49,7 +49,7 @@ class Worker:
             return None
         rpc, _ = self.channels[key]
         if isinstance(action, wire.Create):
-            thread = await rpc.create(action.title, action.origin)
+            thread = await rpc.create(action.title, action.origin, task=action.task)
             # An ID is a validated UUID. Never accept a container-supplied file name or a foreign topic.
             await asyncio.to_thread((self.bindings / thread.id).touch, mode=0o600)
             return thread
@@ -65,7 +65,7 @@ class Worker:
         elif isinstance(action, wire.Queue):
             return await rpc.queued(target)
         elif isinstance(action, wire.Enqueue):
-            return await rpc.enqueue(target, action.key, action.text, references=action.references)
+            return await rpc.enqueue(target, action.key, action.text, references=action.references, task=action.task)
         elif isinstance(action, wire.Start):
             return await rpc.start_queued(target, action.receipt)
         elif isinstance(action, wire.Delete):
@@ -94,8 +94,10 @@ class Worker:
             if action.agent not in self.enabled:
                 raise Problem(422, "unknown_agent", "助手未启用。")
             if isinstance(action, wire.Discuss):
-                return await self.pool.discuss(action.agent, action.text, preview)
-            return await self.pool.run(action.agent, action.session, action.question, action.cold, preview)
+                return await self.pool.discuss(action.agent, action.text, preview, task=action.task)
+            return await self.pool.run(
+                action.agent, action.session, action.question, action.cold, preview, task=action.task
+            )
         if isinstance(action, wire.Search):
             return await self.codex.list_threads(action.query, action.cursor)
         if isinstance(action, wire.Deliver):

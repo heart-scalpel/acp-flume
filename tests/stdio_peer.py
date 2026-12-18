@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,36 @@ def send(**fields: object) -> None:
 def update(text: str, kind: str = "agent_message_chunk", session: str = "test") -> None:
     chunk = {"sessionUpdate": kind, "content": {"type": "text", "text": text}}
     send(method="session/update", params={"sessionId": session, "update": chunk})
+
+
+def project_tool() -> str:
+    call = {
+        "toolCallId": "tool-1",
+        "title": "Run fixture-tool",
+        "kind": "execute",
+        "locations": [{"path": str(Path.cwd() / "proof")}],
+        "rawInput": {"command": "fixture-tool", "other": "sensitive diagnostic"},
+    }
+    send(method="session/update", params={"sessionId": "test", "update": {"sessionUpdate": "tool_call", **call}})
+    options = [
+        {"optionId": "permanent", "name": "Always", "kind": "allow_always"},
+        {"optionId": "run-42", "name": "Allow once", "kind": "allow_once"},
+        {"optionId": "no-19", "name": "Reject", "kind": "reject_once"},
+    ]
+    for session in ("other", "test"):
+        params = {"sessionId": session, "toolCall": call, "options": options}
+        send(id=91, method="session/request_permission", params=params)
+        outcome = json.loads(input())["result"]["outcome"]
+        if session == "other":
+            assert outcome == {"outcome": "cancelled"}
+        elif outcome == {"outcome": "selected", "optionId": "run-42"}:
+            result = subprocess.check_output(["fixture-tool"], text=True).strip()
+            with Path("proof").open("x") as proof:
+                print(result, os.environ["VIRTUAL_ENV"], os.environ["CONDA_PREFIX"], sep="|", file=proof)
+            return "ran"
+        else:
+            assert outcome == {"outcome": "selected", "optionId": "no-19"}
+    return "declined"
 
 
 def selectors(mode: str, model: str, effort: str, effort_id: str) -> list[dict[str, object]]:
@@ -98,6 +129,9 @@ def main() -> None:
         last = task
         if task == "settings":
             task = f"{mode}/{model}/{effort}"
+        if task == "project-tool":
+            assert not mode
+            task = project_tool()
         send(method="auth/status_update", params={"state": "authenticated"})
         send(method="quota/status_update", params={"details": "private account"})
         if task == "live discussion":

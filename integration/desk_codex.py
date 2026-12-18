@@ -13,6 +13,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from server.desk import projects
 from server.desk.codex import Codex
 from server.desk.models import (
     Ask,
@@ -21,6 +22,7 @@ from server.desk.models import (
     Exchange,
     Note,
     Post,
+    ProjectTask,
     Reply,
     Round,
     Thread,
@@ -141,6 +143,42 @@ async def test_codex_creates_thread_and_persists_queued_answer(local_model: list
         assert b"flume-question" in message and b"flume-answer" in message
         assert f"http://127.0.0.1:21728/#{turn.session_id}".encode() in message
         assert b"private-note" not in message
+
+
+async def test_native_project_binding_survives_reconnect(
+    local_model: list[bytes], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(projects, "_DIRECTORY", tmp_path / "control")
+    directory = tmp_path / "project with spaces"
+    await asyncio.to_thread(directory.mkdir)
+    codex = Codex()
+    source = uid()
+
+    async def launch(new_thread: bool) -> ProjectTask:
+        request = projects.Register(
+            request=uid(), thread=source, directory=str(directory), agents=["codex"], new_thread=new_thread
+        )
+        reply = await asyncio.to_thread(projects.control, codex.port, request)
+        assert reply.project
+        return ProjectTask(id=request.request, thread=source, project=reply.project)
+
+    async with asyncio.timeout(60), codex.projects.listen():
+        async with codex.connect() as rpc:
+            thread = await rpc.create("Project QA", source, task=await launch(True))
+            await rpc.rename(thread)
+            await rpc.inject(thread.id, "reference")
+        async with codex.connect() as rpc:
+            assert await rpc.resume(thread.id)
+            assert not local_model
+            post = await launch(False)
+            await rpc.enqueue(thread.id, post.id, "project-question", task=post)
+            while True:
+                turns = await rpc.history(thread.id)
+                if turns and turns[-1].status != "running":
+                    break
+                await asyncio.sleep(0.1)
+            assert turns[-1].status == "completed" and turns[-1].client_id == post.id
+            assert len(local_model) == 1
 
 
 async def test_silent_context_survives_reconnect_and_queue_consumes_once(local_model: list[bytes]) -> None:
