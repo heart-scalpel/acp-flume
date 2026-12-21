@@ -21,12 +21,14 @@ const item = /^\s*[-*]\s*【(已核实|未核实|被推翻|有分歧)】\s*(.+?)
 const citation = /([A-Za-z][\w.-]{0,63})\s*[:：]\s*「([^「」]{2,240})」/g
 
 /** Return null when the synthesis has no such section, e.g. older answers. */
-export function parsePoints(text: string): Point[] | null {
+export function parsePoints(text: string): { body: string; points: Point[] } | null {
   const lines = text.split("\n")
   const start = lines.findLastIndex((line) => heading.test(line))
   if (start < 0) return null
   const points: Point[] = []
-  for (const line of lines.slice(start + 1)) {
+  let end = start + 1
+  for (; end < lines.length && points.length < MAX_POINTS; end++) {
+    const line = lines[end] ?? ""
     if (!line.trim()) continue
     const match = item.exec(line)
     if (!match) break
@@ -37,10 +39,15 @@ export function parsePoints(text: string): Point[] | null {
       agent: (agent ?? "").toLowerCase(),
       quote: (quote ?? "").trim(),
     }))
+    if (!citations.length || citations.some((c) => !c.quote)) break
     points.push({ status, claim, citations })
-    if (points.length === MAX_POINTS) break
   }
-  return points
+  if (!points.length) return { body: text, points }
+  const body = [lines.slice(0, start), lines.slice(end)]
+    .map((section) => section.join("\n").trim())
+    .filter(Boolean)
+    .join("\n\n")
+  return { body, points }
 }
 
 // Markdown markers and line wrapping differ between the raw reply the host
@@ -51,7 +58,7 @@ export function plain(text: string) {
   return text.replace(ignored, "")
 }
 
-export type Anchor = { key: string; quote: string }
+export type Anchor = { key: string; quote: string; focused?: boolean }
 type Run = { start: number; node: Text; parent: Element }
 type Block = { text: string; runs: Run[] }
 
@@ -92,37 +99,62 @@ function find(block: Block, quote: string) {
   return at < 0 || start === undefined || last === undefined ? null : { start, end: last + 1 }
 }
 
-function wrap(block: Block, key: string, start: number, end: number) {
+type Hit = Anchor & { start: number; end: number }
+
+// Split each original text node only once. A clicked citation takes precedence
+// over passive highlights, even when two summaries quote overlapping text.
+function wrap(block: Block, hits: Hit[]) {
   for (const { start: offset, node, parent } of block.runs) {
-    const from = Math.max(0, start - offset)
-    const to = Math.min(node.value.length, end - offset)
-    if (from >= to) continue
+    const end = offset + node.value.length
+    const matches = hits.filter((h) => h.start < end && h.end > offset)
+    if (!matches.length) continue
+    const edges = new Set([offset, end])
+    for (const h of matches) {
+      edges.add(Math.max(offset, h.start))
+      edges.add(Math.min(end, h.end))
+    }
     const parts: ElementContent[] = []
-    if (from) parts.push({ type: "text", value: node.value.slice(0, from) })
-    parts.push({
-      type: "element",
-      tagName: "mark",
-      properties: { dataQuote: key },
-      children: [{ type: "text", value: node.value.slice(from, to) }],
-    })
-    if (to < node.value.length) parts.push({ type: "text", value: node.value.slice(to) })
+    let start = offset
+    for (const stop of [...edges].sort((a, b) => a - b)) {
+      if (start === stop) continue
+      const hit = matches.find((h) => h.start <= start && start < h.end)
+      const value = node.value.slice(start - offset, stop - offset)
+      const prior = parts.at(-1)
+      if (!hit) parts.push({ type: "text", value })
+      else if (prior?.type === "element" && prior.properties.dataQuote === hit.key) {
+        prior.children.push({ type: "text", value })
+      } else {
+        parts.push({
+          type: "element",
+          tagName: "mark",
+          properties: hit.focused ? { dataQuote: hit.key, dataFocused: "true" } : { dataQuote: hit.key },
+          children: [{ type: "text", value }],
+        })
+      }
+      start = stop
+    }
     parent.children.splice(parent.children.indexOf(node), 1, ...parts)
   }
 }
 
-/** Mark each cited sentence where it actually appears. Text nodes change after a wrap, so index again. */
 export function markQuotes({ anchors }: { anchors: Anchor[] }) {
   return (tree: Root) => {
-    for (const { key, quote } of anchors) {
-      const target = plain(quote)
-      if (!target) continue
-      for (const block of blocks(tree)) {
+    const content = blocks(tree)
+    const hits = new Map<Block, Hit[]>()
+    const seen = new Set<string>()
+    for (const anchor of anchors) {
+      const target = plain(anchor.quote)
+      if (!target || seen.has(target)) continue
+      seen.add(target)
+      for (const block of content) {
         const range = find(block, target)
-        if (range) {
-          wrap(block, key, range.start, range.end)
-          break
-        }
+        if (!range) continue
+        const list = hits.get(block) ?? []
+        list.push({ ...anchor, ...range })
+        hits.set(block, list)
+        break
       }
     }
+    for (const [block, ranges] of hits) wrap(block, ranges)
   }
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
-from server.desk.models import Agent, Ask, Problem, Return, Threads, uid
+from server.desk.models import Agent, Ask, ModelState, Problem, Return, Threads, uid
 from server.desk.service import Desk
 from server.desk.store import Store
 from server.stack import manage
@@ -37,9 +37,9 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @asynccontextmanager
-async def linked(local: Path, service: wire.Service = "desk") -> AsyncIterator[Bridge]:
-    worker = Worker(peers(), SPEC, local_codex(local), local, service)
-    bridge = Bridge(SPEC.hello(service))
+async def linked(local: Path, service: wire.Service = "desk", spec: PublicConfig = SPEC) -> AsyncIterator[Bridge]:
+    worker = Worker(peers(), spec, local_codex(local), local, service)
+    bridge = Bridge(spec.hello(service))
     async with asyncio.timeout(10), bridge.listen("sock"):
         reader, writer = await asyncio.open_unix_connection("sock")
         task = asyncio.create_task(worker.serve(reader, writer))
@@ -94,6 +94,29 @@ async def test_discussion_requires_host_binding_and_reuses_one_native_session(lo
         first = await pool.run("claude", session, "one", "with history", stream.append)
         assert first == "".join(stream) and first.startswith("with history|")
         assert first == await pool.run("claude", session, "recall", "different", stream.append)
+
+
+async def test_model_inspection_and_actual_settings_cross_the_bridge(local: Path) -> None:
+    route = Route(agent=Agent(name="agy", mode=None, model=None), route="agy", timeout=30, concurrency=1)
+    spec = SPEC.model_copy(update={"routes": [*SPEC.routes, route]})
+    async with linked(local, spec=spec) as bridge:
+        pool = RemoteReviewers(bridge)
+        assert (await pool.inspect("claude")).locked
+        fast, balanced, deep = (await pool.inspect("agy")).choices
+        reports: list[ModelState] = []
+        session = uid()
+        stream: list[str] = []
+        answer = await pool.run(
+            "agy", session, "settings", "settings", stream.append, preset=fast, report=reports.append
+        )
+        assert answer.startswith("/gemini-4-hydrogen/low|")
+        await pool.run("agy", session, "next", "history", stream.append, preset=balanced, report=reports.append)
+        await pool.discuss("agy", "settings", stream.append, preset=deep, report=reports.append)
+        assert [r.level for r in reports] == ["fast", "balanced", "deep"]
+        with pytest.raises(Problem, match="不可用"):
+            await pool.discuss("claude", "settings", stream.append, preset=deep)
+        with pytest.raises(Problem, match="不可用"):
+            await pool.discuss("agy", "settings", stream.append, preset=deep.model_copy(update={"model": "override"}))
 
 
 async def test_disconnect_after_dispatch_is_unknown_and_never_replayed(local: Path) -> None:

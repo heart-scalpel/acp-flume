@@ -15,7 +15,7 @@ import pytest
 
 from integration.conftest import HEADERS
 from server.desk.codex import Codex
-from server.desk.models import Exchange, Topic, uid
+from server.desk.models import Exchange, HarnessCatalog, Topic, uid
 from server.desk.projects import Snapshot
 from server.stack.manage import _wait
 from tests.codex_peer import OTHER
@@ -52,7 +52,15 @@ def stack(tmp_path: Path, local_model: list[bytes]) -> Iterator[tuple[int, int, 
             {
                 "default_agent": "claude",
                 "agents": [{"name": "claude"}, {"name": "agy"}],
-                "extensions": {"acp_agents": {"claude": peer, "agy": peer}},
+                "extensions": {
+                    "acp_agents": {
+                        "claude": peer,
+                        "agy": {
+                            **peer,
+                            "env": {"EXPLICIT": "$TEST_LITERAL", "TEST_HARNESS": "agy", "EFFORT_ID": "custom"},
+                        },
+                    }
+                },
                 "database": {"postgres_url": "$FLUME_DATABASE_URL"},
             }
         )
@@ -152,6 +160,12 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
                 await asyncio.sleep(0.1)
         assert (await web.post(f"turns/{key}/cancel")).json()["status"] == "cancelled"
 
+        catalog = HarnessCatalog.model_validate_json((await web.get("harnesses/agy")).content)
+        assert [p.level for p in catalog.choices] == ["fast", "balanced", "deep"]
+        changed = await web.post(
+            "harnesses/agy", json={"catalog_id": catalog.id, "previous": None, "level": "balanced"}
+        )
+        assert changed.status_code == 200 and changed.json()["preset"] == catalog.choices[1].model_dump()
         topic = await discussion(web, "sleep")
         started = await wait_topic(web, topic, lambda t: t.rounds[0].brief == "injected")
         assert started.info.thread and not local_model
@@ -188,6 +202,8 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         final = done.rounds[-1]
         assert final.brief == "attached"
         assert len(final.posts[0].replies) == 2 and all(r.sync == "attached" for r in final.posts[0].replies)
+        agy = next(r for r in final.posts[0].replies if r.agent == "agy")
+        assert agy.preset == catalog.choices[1] and agy.actual and agy.actual.level == "balanced"
         assert final.summary.turn_id == done.dialogue[-1].id and done.dialogue[-1].answer == "Flume OK"
         assert f"127.0.0.1:{port}/#topic/".encode() in local_model[-1]
         # Replies can themselves contain quoted JSON and line breaks. Verify
@@ -217,6 +233,7 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         last = answered.rounds[-1].posts[-1]
         assert last.reading and not last.reading.omitted and len(last.replies) == 1
         assert last.replies[0].agent == "agy" and "综合" in last.replies[0].text
+        assert last.replies[0].actual == agy.actual and last.replies[0].preset == agy.preset
         assert "c:" + done.dialogue[-1].id in last.reading.included
         assert "a:" + final.posts[0].replies[0].id in last.reading.included
         assert len(local_model) == 3 and answered.dialogue == done.dialogue

@@ -5,7 +5,7 @@ import Prose from "../src/Prose"
 import { parsePoints } from "../src/points"
 
 function render(text: string, anchors: { key: string; quote: string }[]) {
-  return renderToStaticMarkup(createElement(Prose, { id: "reply", when: 0, text, anchors }))
+  return renderToStaticMarkup(createElement(Prose, { text, anchors }))
 }
 
 test("Only the authored 结论要点 section becomes findings, capped at five", () => {
@@ -19,7 +19,11 @@ test("Only the authored 结论要点 section becomes findings, capped at five", 
     ...Array.from({ length: 6 }, (_, i) => `- 【未核实】第 ${i} 条。——agy：「原句 ${i}」`),
     "以上供参考。",
   ].join("\n")
-  const points = parsePoints(text)
+  const parsed = parsePoints(text)
+  const points = parsed?.points
+  expect(parsed?.body).toContain("以上供参考。")
+  expect(parsed?.body).toContain("第 5 条")
+  expect(parsed?.body).not.toContain("草稿不会丢。")
   expect(points).toHaveLength(5)
   expect(points?.[0]).toEqual({
     status: "verified",
@@ -31,7 +35,25 @@ test("Only the authored 结论要点 section becomes findings, capped at five", 
     { agent: "agy", quote: "由用户手动确认" },
   ])
   expect(parsePoints("**结论**：没有固定格式的旧综合。")).toBeNull()
-  expect(parsePoints("结论要点\n- 【很重要】格式不对。——agy：「原句」")).toEqual([])
+  expect(parsePoints("结论要点\n- 【很重要】格式不对。——agy：「原句」")?.points).toEqual([])
+})
+
+test("Overlapping citations keep the focused quote addressable without nesting marks", () => {
+  const html = renderToStaticMarkup(
+    createElement(Prose, {
+      text: "先保留草稿再发送，保留原话。",
+      anchors: [
+        { key: "target", quote: "草稿再发送", focused: true },
+        { key: "prior", quote: "先保留草稿" },
+        { key: "same", quote: "草稿再发送" },
+        { key: "end", quote: "保留原话" },
+      ],
+    }),
+  )
+  expect(html).toContain('<mark data-quote="target" data-focused="true">草稿再发送</mark>')
+  expect(html).toContain('<mark data-quote="prior">先保留</mark>')
+  expect(html).toContain('<mark data-quote="end">保留原话</mark>')
+  expect(html).not.toContain("same")
 })
 
 test("A citation is marked only where its exact words appear, across Markdown", () => {

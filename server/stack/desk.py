@@ -10,8 +10,19 @@ from fastapi import FastAPI
 from pydantic import TypeAdapter
 
 from server.desk.app import workspace_app
-from server.desk.models import ChatTurn, Delivery, Exchange, Problem, ProjectTask, Thread, Threads, uid
-from server.desk.ports import Recorder
+from server.desk.models import (
+    ChatTurn,
+    Delivery,
+    Exchange,
+    HarnessCatalog,
+    Preset,
+    Problem,
+    ProjectTask,
+    Thread,
+    Threads,
+    uid,
+)
+from server.desk.ports import ModelReporter, Recorder
 from server.desk.service import Desk
 from server.desk.store import Store
 
@@ -27,16 +38,28 @@ _THREAD = TypeAdapter(Thread)
 _THREADS = TypeAdapter(Threads)
 _HISTORY = TypeAdapter(list[ChatTurn])
 _QUEUE = TypeAdapter(dict[str, str])
+_CATALOG = TypeAdapter(HarnessCatalog)
 
 
 class RemoteReviewers:
     def __init__(self, bridge: Bridge) -> None:
         self.bridge = bridge
 
+    async def inspect(self, agent: str) -> HarnessCatalog:
+        return await self.bridge.call(wire.InspectModels(agent=agent), _CATALOG)
+
     async def discuss(
-        self, agent: str, text: str, on_text: Callable[[str], None], *, task: ProjectTask | None = None
+        self,
+        agent: str,
+        text: str,
+        on_text: Callable[[str], None],
+        *,
+        task: ProjectTask | None = None,
+        preset: Preset | None = None,
+        report: ModelReporter | None = None,
     ) -> str:
-        return await self.bridge.call(wire.Discuss(agent=agent, text=text, task=task), _TEXT, preview=on_text)
+        action = wire.Discuss(agent=agent, text=text, task=task, preset=preset)
+        return await self.bridge.call(action, _TEXT, preview=on_text, report=report)
 
     async def run(
         self,
@@ -47,9 +70,11 @@ class RemoteReviewers:
         on_text: Callable[[str], None],
         *,
         task: ProjectTask | None = None,
+        preset: Preset | None = None,
+        report: ModelReporter | None = None,
     ) -> str:
-        action = wire.Review(agent=agent, session=session, question=question, cold=cold, task=task)
-        return await self.bridge.call(action, _TEXT, preview=on_text)
+        action = wire.Review(agent=agent, session=session, question=question, cold=cold, task=task, preset=preset)
+        return await self.bridge.call(action, _TEXT, preview=on_text, report=report)
 
     async def close(self) -> None:
         await self.bridge.close()

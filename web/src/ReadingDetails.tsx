@@ -1,6 +1,5 @@
-import { ChevronRight } from "lucide-react"
 import type { Post, Topic } from "./contract"
-import { Modal, nameOf, timeOf } from "./ui"
+import { Icon, Modal, nameOf, timeOf } from "./ui"
 
 type Source = { title: string; text: string; when: number }
 
@@ -54,7 +53,7 @@ export function ReadingDetails({ topic, post, close }: { topic: Topic; post: Pos
     return (
       <details key={id} className="reading-record">
         <summary>
-          <ChevronRight size={14} aria-hidden="true" />
+          <Icon name="right" size={14} />
           <strong>{source.title}</strong>
           <span>{source.text}</span>
           <time>{timeOf.format(source.when)}</time>

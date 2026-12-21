@@ -32,7 +32,7 @@ class PublicConfig(Contract):
 
     def hello(self, service: Service) -> Hello:
         digest = hashlib.sha256(self.model_dump_json().encode()).hexdigest()
-        return Hello(version=1, config=digest, service=service)
+        return Hello(version=2, config=digest, service=service)
 
     def sluice(self) -> str:
         agents = [

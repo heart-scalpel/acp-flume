@@ -1,0 +1,184 @@
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: clamp(246px, 20vw, 286px);
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+  background: var(--canvas);
+}
+.brand-row,
+.group-heading,
+.rail-actions button,
+.session-row {
+  display: flex;
+  align-items: center;
+}
+.brand-row,
+.group-heading {
+  justify-content: space-between;
+}
+.brand-row {
+  min-height: 68px;
+  padding: 0 2px 0 10px;
+}
+.brand-row .lockup {
+  width: 116px;
+}
+.rail-actions {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.rail-actions button {
+  height: 37px;
+  justify-content: flex-start;
+  padding-inline: 11px;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--second);
+}
+.rail-actions kbd {
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: auto;
+}
+.sidebar[data-collapsed="true"] {
+  width: 60px;
+  padding-inline: 10px;
+}
+.sidebar[data-collapsed="true"] :is(.brand-row, .rail-actions button) {
+  padding: 0;
+  justify-content: center;
+}
+.sidebar .recents {
+  margin-inline: -6px;
+  padding: 0 6px 10px;
+  min-height: 0;
+}
+.sidebar .recent-group {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.group-heading > span {
+  font-size: 12px;
+  padding-right: 7px;
+}
+.group-heading {
+  min-height: 32px;
+  padding: 0 3px 0 11px;
+  color: var(--muted);
+}
+.group-heading h2 {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.group-heading button {
+  font-size: 12px;
+  padding: 4px 6px;
+  gap: 3px;
+}
+.group-heading button:hover {
+  color: var(--ink);
+}
+.group-heading [aria-expanded="true"] .ic {
+  transform: rotate(180deg);
+}
+.session-row {
+  width: 100%;
+  padding: 8px 11px;
+  color: var(--body);
+  gap: 10px;
+  text-align: left;
+  justify-content: flex-start;
+  scroll-margin-block: 6px;
+}
+.session-row > :is(.ic, .agent-logo) {
+  color: var(--hint);
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.row-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.row-title,
+.row-info,
+.room-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-title {
+  font-size: 13.5px;
+  line-height: 20px;
+  font-weight: 480;
+}
+.row-info {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 17px;
+}
+.session-row > .spinner {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+}
+.session-row[data-chosen="true"] {
+  background: var(--soft);
+}
+.session-row[aria-current] {
+  background: var(--sheet);
+  color: var(--blue-ink);
+}
+.session-row[aria-current] :is(.ic, .row-info) {
+  color: inherit;
+}
+.session-row[aria-current]:hover {
+  background: var(--mark);
+}
+.no-history,
+.history-loading {
+  color: var(--muted);
+  font-size: 13px;
+  padding: 10px;
+}
+.home-history {
+  flex: none;
+  margin: 0 auto;
+  width: min(702px, var(--width));
+  padding-bottom: max(22px, env(safe-area-inset-bottom));
+}
+.home-history .recents {
+  margin-inline: -10px;
+  overflow: visible;
+}
+.home-history .group-heading button {
+  min-height: 36px;
+}
+.home-history .row-title,
+.history-list .row-title {
+  font-size: 14px;
+}
+.workspace:has(.home-history .session-row) .start {
+  margin-block: clamp(12px, 6dvh, 66px) 0;
+  padding-bottom: 55px;
+}
+.rail-actions button:first-child {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  padding-inline: 10px;
+}
+.rail-actions button:where(:not(:disabled)):hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.rail-actions button:disabled {
+  color: var(--inactive);
+}

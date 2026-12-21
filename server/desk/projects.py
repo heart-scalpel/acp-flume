@@ -23,7 +23,7 @@ from pydantic import Field, SecretStr, TypeAdapter, ValidationError
 
 from acp_flume.acp import ACPAgent, AgentName
 
-from .models import Contract, Id, Problem, ProjectId, ProjectTask, uid
+from .models import Contract, Id, ModelState, Problem, ProjectId, ProjectTask, uid
 
 logger = logging.getLogger(__name__)
 _DIRECTORY = Path(__file__).resolve().parents[2] / ".local/desk"
@@ -84,6 +84,7 @@ class Permission(Contract):
 class Activity(Contract):
     agent: AgentName
     mode: str | None = None
+    actual: ModelState | None = None
     tools: dict[str, int]
 
 
@@ -131,6 +132,7 @@ class NativeRun:
     directory: Path
     toolchain: Toolchain
     mode: str | None = None
+    actual: ModelState | None = None
     pending: dict[str, _Pending] = field(default_factory=dict)
     tools: dict[str, str] = field(default_factory=dict)
 
@@ -143,7 +145,7 @@ class NativeRun:
         counts: dict[str, int] = {}
         for name in self.tools.values():
             counts[name] = counts.get(name, 0) + 1
-        return Activity(agent=self.agent, mode=self.mode, tools=counts)
+        return Activity(agent=self.agent, mode=self.mode, actual=self.actual, tools=counts)
 
     async def confirm(self, action: str, details: str) -> bool:
         if not action.strip() or len(action) > 2048 or len(details.encode()) > 16_384 or len(self.pending) >= 8:

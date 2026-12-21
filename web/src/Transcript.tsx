@@ -1,26 +1,68 @@
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUpRight,
-  ChevronRight,
-  CornerUpLeft,
-  FileText,
-  RefreshCw,
-} from "lucide-react"
-import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react"
+import { type ReactNode, useRef } from "react"
+import { type Action, Actions, preserveSelection } from "./Actions"
 import { usePreview } from "./api"
-import type { Delivery, Exchange } from "./contract"
-import type { Anchor } from "./points"
-import { nearEnd, type Source, useReading } from "./Reader"
-import { AgentIcon, CopyButton, nameOf, timeOf } from "./ui"
+import type { Delivery, Exchange, Reply } from "./contract"
+import { ModelReceipt } from "./Levels"
+import Prose from "./Prose"
+import { useReading } from "./Reader"
+import { AgentIcon, Icon, nameOf, Tool, timeOf, useCopy } from "./ui"
 
-const Formatted = lazy(() => import("./Prose"))
+export type Quote = (author: string, text: string, partner?: string) => void
+
+export function Question({
+  text,
+  title,
+  source,
+  context,
+  first = false,
+}: {
+  text: string
+  title?: string
+  source?: string
+  context?: string
+  first?: boolean
+}) {
+  const customTitle = title && !text.trim().replace(/\s+/g, " ").startsWith(title)
+  const heading = first
+    ? !customTitle && text.length <= 82 && !text.includes("\n")
+      ? text
+      : title || text
+    : ""
+  return (
+    <>
+      {heading && <h1 className="question">{heading}</h1>}
+      {(!first || text !== heading || source) && (
+        <div className={first ? "brief" : "followup"}>
+          {source && <small>{source}</small>}
+          {text !== heading && <p className="question">{text}</p>}
+        </div>
+      )}
+      {context && (
+        <details className="context">
+          <summary>
+            {context.startsWith("引用 ") ? "引用原话" : "已附上下文"} · {context.length} 字
+          </summary>
+          <blockquote>{context}</blockquote>
+        </details>
+      )}
+    </>
+  )
+}
+
+export function CodexLink({ id, origin = false }: { id: string; origin?: boolean }) {
+  const label = origin ? "打开发起聊天" : "打开 Codex"
+  return (
+    <a className="open-link" href={`codex://threads/${id}`} title={label} aria-label={label}>
+      <Icon name="openLink" size={16} />
+    </a>
+  )
+}
 
 function Receipt({ delivery }: { delivery: Delivery }) {
   const pending = delivery.status === "sending"
   const name = delivery.thread?.title || (delivery.target === "new" ? "新聊天" : delivery.target.slice(-8))
   const error = delivery.status === "unknown" || delivery.status === "failed"
-  const label = {
+  const status = {
     sending: "正在回传",
     queued: "已排队",
     sent: "已发送",
@@ -29,9 +71,9 @@ function Receipt({ delivery }: { delivery: Delivery }) {
   }
   return (
     <>
-      <span className="receipt" role="status">
-        {pending ? <span className="spinner" /> : <CornerUpLeft size={13} />}
-        <span className={error ? "danger" : undefined}>{label[delivery.status]}</span> ·{" "}
+      <p className="receipt" role="status">
+        {pending ? <span className="spinner" /> : <Icon name="route" size={14} />}
+        <span className={error ? "danger" : undefined}>{status[delivery.status]}</span> ·{" "}
         {!pending && delivery.thread ? (
           <a
             className="to-codex"
@@ -39,243 +81,230 @@ function Receipt({ delivery }: { delivery: Delivery }) {
             title={`在 Codex 中打开「${name}」`}
           >
             <span>{name}</span>
-            <ArrowUpRight size={13} />
+            <Icon name="openLink" size={13} />
           </a>
         ) : (
           <span>{name}</span>
         )}
-      </span>
+      </p>
       {delivery.error && (
-        <p className="delivery-error" role="alert">
+        <p className="problem" role="alert">
           {delivery.error}
         </p>
       )}
     </>
   )
 }
-
-export function Prose({ text, ...source }: Source & { text: string; anchors?: Anchor[] }) {
+function Preview({ turn }: { turn: Exchange }) {
+  const preview = usePreview(turn.request.id)
+  const text = preview.data?.answer ?? turn.answer
   return (
-    <Suspense fallback={<div className="preview">{text}</div>}>
-      <Formatted text={text} {...source} />
-    </Suspense>
+    <>
+      <p className="waiting" role="status">
+        {turn.request.project ? "项目任务进行中" : "正在回复…"}
+      </p>
+      {text && <div className="preview">{text}</div>}
+      {preview.error && (
+        <p className="problem" role="alert">
+          {preview.error.message}
+        </p>
+      )}
+    </>
   )
 }
 
-function Preview({ turn }: { turn: Exchange }) {
-  const { data } = usePreview(turn.request.id)
-  const text = data?.answer ?? turn.answer
-  return text ? <div className="preview">{text}</div> : null
-}
-
-function Reply({
-  turn,
-  retry,
-  send,
-  busy,
+export function Answer({
+  agent,
+  id,
+  when,
+  text,
+  quote,
+  partner,
+  tag,
+  link,
+  children,
+  actions = [],
+  note,
+  deliver,
+  disabled = false,
+  original,
+  execution,
 }: {
-  turn: Exchange
-  retry: () => void
-  send: () => void
-  busy: boolean
+  agent: string
+  id: string
+  when: number
+  text: string
+  quote: Quote
+  partner?: string
+  tag?: string
+  link?: ReactNode
+  children?: ReactNode
+  actions?: Action[]
+  note?: string
+  deliver?: () => void
+  disabled?: boolean
+  original?: string
+  execution?: Exchange | Reply
 }) {
-  const { request, status } = turn
-  const sending = turn.deliveries.some((item) => item.status === "sending")
+  const body = useRef<HTMLElement>(null)
+  const { active, highlights, finish } = useReading()
+  const copy = useCopy(original ?? text)
+  const anchor = active?.answer === id ? active.anchor : undefined
+  const sources = highlights?.get(id)
+  const anchors = anchor ? [{ ...anchor, focused: true }, ...(sources ?? [])] : sources
+  const name = nameOf(agent)
+  function cite(to?: string) {
+    const selection = window.getSelection()
+    const prose = body.current?.querySelector(".prose")
+    const within =
+      selection?.rangeCount === 1 && prose?.contains(selection.getRangeAt(0).commonAncestorContainer)
+    const selected = within ? selection?.getRangeAt(0).toString().trim() : ""
+    finish()
+    quote(agent, selected || original || text, to)
+  }
+  const menu: Action[] = [{ label: copy.label, icon: "copy", run: copy.copy }]
+  if (partner || deliver) menu.push({ label: "引用原话", icon: "quote", run: () => cite(), disabled })
+  menu.push(...actions)
   return (
-    <article className="exchange">
-      <div className="question-block">
-        <div className="meta">
-          {request.source_thread && (
-            <span className="from-codex">
-              <ArrowUpRight size={13} />
-              {request.project ? "来自 Codex · 项目任务" : "来自 Codex"}
-            </span>
-          )}
-          <time dateTime={new Date(turn.created_at).toISOString()}>{timeOf.format(turn.created_at)}</time>
-        </div>
-        <div className="question">
-          {request.question}
-          {request.context && (
-            <details className="attached">
-              <summary>
-                <FileText size={14} />
-                已附上下文 · {request.context.length} 字<ChevronRight size={14} />
-              </summary>
-              <div>{request.context}</div>
-            </details>
-          )}
-        </div>
-      </div>
-      <div className="answer">
-        <div className="answer-head">
-          <span className="agent-avatar">
-            <AgentIcon agent={request.agent} size={17} />
-          </span>
-          <h3>{nameOf(request.agent)}</h3>
-          {status === "running" && (
-            <span className="working" role="status">
-              <span className="spinner" />
-              {request.project ? "项目任务进行中" : "正在回复"}
-            </span>
-          )}
-        </div>
-        {status === "completed" && (
-          <>
-            <Prose text={turn.answer} id={request.id} when={turn.created_at} />
-            <div className="reply-actions">
-              <CopyButton text={turn.answer} />
-              <button type="button" disabled={sending} className="quiet small" onClick={send}>
-                <CornerUpLeft size={15} />
+    <article
+      ref={body}
+      className={tag === "综合" ? "answer verdict" : "answer"}
+      data-brief={tag === "综合" && text.length <= 55 && !text.includes("\n") ? "" : undefined}
+      data-answer={id}
+      tabIndex={active?.answer === id ? -1 : undefined}
+      data-located={active?.answer === id && !anchor ? "" : undefined}
+    >
+      <header className="byline">
+        <AgentIcon agent={agent} />
+        <h2 aria-label={tag ? `${name} ${tag}` : undefined}>{name}</h2>
+        {tag ? (
+          <span>{tag}</span>
+        ) : (
+          <time dateTime={new Date(when).toISOString()}>{timeOf.format(when)}</time>
+        )}
+        {link}
+        {(text || original) && (
+          <div className="actions">
+            {copy.feedback && <span role="status">{copy.feedback}</span>}
+            {deliver ? (
+              <button type="button" className="relay" onClick={deliver} disabled={disabled}>
                 回传
               </button>
-              {turn.destination === "web" && !turn.deliveries.length && (
-                <span className="local-result">仅在 Web</span>
-              )}
-              {turn.received && (
-                <span className="receipt">
-                  <span className="dot" />
-                  发起聊天已接收
-                </span>
-              )}
-              {turn.destination === "inline" && !turn.received && (
-                <span className="receipt">等待发起聊天接收</span>
-              )}
-              {turn.deliveries.map((item) => (
-                <Receipt key={item.id} delivery={item} />
-              ))}
-            </div>
-          </>
-        )}
-        {status === "running" && <Preview turn={turn} />}
-        {(status === "failed" || status === "cancelled") && (
-          <div className="interrupted" role="status">
-            <span>
-              {turn.error ?? (request.project ? "已停止。请在 Codex 中核对项目改动。" : "已停止回复")}
-            </span>
-            {!request.project && (
-              <button type="button" className="quiet" disabled={busy} onClick={retry}>
-                <RefreshCw size={14} />
-                重新发送
+            ) : partner ? (
+              <button
+                type="button"
+                className="relay"
+                onMouseDown={preserveSelection}
+                onClick={() => cite(partner)}
+                disabled={disabled}
+              >
+                请 {nameOf(partner)} 回应
               </button>
+            ) : (
+              <Tool
+                label={tag === "综合" ? "引用综合结论" : `引用 ${name} 的发言`}
+                name="quote"
+                size={16}
+                onMouseDown={preserveSelection}
+                onClick={() => cite()}
+                disabled={disabled}
+              />
             )}
+            <Actions label={`${name}${tag ?? ""} 回复操作`} items={menu} note={note} />
           </div>
         )}
-      </div>
+      </header>
+      {execution && (
+        <ModelReceipt
+          actual={execution.actual}
+          preset={execution.preset}
+          running={execution.status === "running"}
+        />
+      )}
+      {text && <Prose text={text} anchors={anchors} />}
+      {children}
     </article>
   )
 }
 
 export function Transcript({
   turns,
-  retry,
+  title,
+  origin,
+  quote,
   deliver,
+  retry,
   busy,
 }: {
   turns: Exchange[]
-  retry: (turn: Exchange) => void
+  title: string
+  origin: string | null
+  quote: Quote
   deliver: (turn: Exchange) => void
+  retry: (turn: Exchange) => void
   busy: boolean
 }) {
   return (
-    <Timeline>
-      {turns.map((turn) => (
-        <Reply
-          turn={turn}
-          key={turn.request.id}
-          retry={() => retry(turn)}
-          send={() => deliver(turn)}
-          busy={busy}
-        />
-      ))}
-    </Timeline>
-  )
-}
-
-export function Timeline({ children }: { children: ReactNode }) {
-  const viewport = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  const reading = useReading()
-  const holding = !!reading
-  const [atEnd, setAtEnd] = useState(true)
-  useLayoutEffect(() => {
-    const el = viewport.current
-    if (el && pinned.current && !holding) el.scrollTop = el.scrollHeight
-  })
-  useLayoutEffect(() => {
-    const el = viewport.current
-    if (!el) return
-    const content = el.firstElementChild
-    if (!content) return
-    function follow() {
-      if (el && pinned.current && !holding) el.scrollTop = el.scrollHeight
-    }
-    const observer = new ResizeObserver(follow)
-    observer.observe(content)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [holding])
-
-  function latest() {
-    const el = viewport.current
-    if (!el) return
-    const first = reading?.arrivals[0]?.body
-    reading?.finish()
-    if (first?.isConnected) {
-      pinned.current = false
-      const message = first.closest("article") ?? first
-      message.scrollIntoView({ block: "start" })
-      return
-    }
-    pinned.current = true
-    el.scrollTop = el.scrollHeight
-    setAtEnd(true)
-  }
-  return (
-    <div className={holding ? "history-wrap reading" : "history-wrap"}>
-      <div
-        ref={viewport}
-        className="history"
-        onScroll={(e) => {
-          const el = e.currentTarget
-          pinned.current = nearEnd(el)
-          setAtEnd(pinned.current)
-        }}
-      >
-        <div className="column transcript">{children}</div>
-      </div>
-      {reading ? (
-        <div className="reading-nav">
-          <button
-            className="quiet"
-            type="button"
-            onClick={() => {
-              pinned.current = false
-              reading.back()
-            }}
-          >
-            <ArrowLeft size={15} />
-            返回原处
-          </button>
-          <button
-            className="quiet"
-            type="button"
-            onClick={latest}
-            aria-label={reading.arrivals.length ? undefined : "滚动到最新消息"}
-            data-new={reading.arrivals.length > 0}
-          >
-            <span aria-live="polite">
-              {reading.arrivals.length ? `${reading.arrivals.length} 条新回复` : "最新消息"}
-            </span>
-            <ArrowDown size={15} />
-          </button>
-        </div>
-      ) : (
-        !atEnd && (
-          <button type="button" className="icon to-end" aria-label="滚动到最新消息" onClick={latest}>
-            <ArrowDown size={18} />
-          </button>
+    <>
+      {turns.map((turn, index) => {
+        const { request, status } = turn
+        const from = request.source_thread
+          ? request.project
+            ? "来自 Codex · 项目任务"
+            : "来自 Codex"
+          : undefined
+        return (
+          <div className="turn" key={request.id}>
+            <Question
+              text={request.question}
+              title={title}
+              source={from}
+              context={request.context}
+              first={index === 0}
+            />
+            <div className="voices">
+              <Answer
+                id={request.id}
+                execution={turn}
+                agent={request.agent}
+                when={turn.created_at}
+                text={status === "completed" ? turn.answer : ""}
+                quote={quote}
+                link={origin && index === 0 ? <CodexLink id={origin} origin /> : null}
+                deliver={() => deliver(turn)}
+                disabled={busy || turn.deliveries.some((delivery) => delivery.status === "sending")}
+              >
+                {status === "running" && <Preview turn={turn} />}
+                {status === "completed" && (
+                  <>
+                    {turn.received ? (
+                      <p className="receipt">发起聊天已接收</p>
+                    ) : (
+                      turn.destination === "inline" && <p className="receipt">等待发起聊天接收</p>
+                    )}
+                    {turn.deliveries.map((item) => (
+                      <Receipt key={item.id} delivery={item} />
+                    ))}
+                  </>
+                )}
+                {(status === "failed" || status === "cancelled") && (
+                  <div role="status" className="interrupted">
+                    <span>
+                      {turn.error ?? (request.project ? "已停止。请在 Codex 中核对项目改动。" : "已停止回复")}
+                    </span>
+                    {!request.project && (
+                      <button type="button" disabled={busy} onClick={() => retry(turn)}>
+                        <Icon name="retry" size={14} />
+                        重新发送
+                      </button>
+                    )}
+                  </div>
+                )}
+              </Answer>
+            </div>
+          </div>
         )
-      )}
-    </div>
+      })}
+    </>
   )
 }

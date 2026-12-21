@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from .models import Ask, Exchange, Problem, Session, Summary, Topic, TopicInfo
+from .models import Ask, Exchange, Preset, Problem, Session, Summary, Topic, TopicInfo
 
 _SUMMARY = """
     SELECT s.id, s.title, s.agent, s.origin, t.updated_at,
@@ -36,6 +36,9 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS harness_defaults (
+                agent TEXT PRIMARY KEY, preset TEXT NOT NULL CHECK(json_valid(preset))
+            );
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, agent TEXT NOT NULL, origin TEXT
             );
@@ -74,6 +77,21 @@ class Store:
     def close(self) -> None:
         self.db.close()
         self._file.close()
+
+    def preset(self, agent: str) -> Preset | None:
+        row = self.db.execute("SELECT preset FROM harness_defaults WHERE agent = ?", (agent,)).fetchone()
+        return Preset.model_validate_json(row["preset"]) if row else None
+
+    def set_preset(self, agent: str, preset: Preset | None) -> None:
+        with self.db:
+            if preset is None:
+                self.db.execute("DELETE FROM harness_defaults WHERE agent = ?", (agent,))
+            else:
+                self.db.execute(
+                    "INSERT INTO harness_defaults VALUES (?, ?) "
+                    "ON CONFLICT(agent) DO UPDATE SET preset=excluded.preset",
+                    (agent, preset.model_dump_json()),
+                )
 
     def topics(self, thread: str | None = None) -> list[TopicInfo]:
         query = "SELECT json_extract(payload, '$.info') AS info FROM topics"
@@ -172,7 +190,14 @@ class Store:
                     ask.check_project(prior["project"])
             origin = info.origin
         destination = ask.target or ("inline" if ask.source_thread else origin or "web")
-        turn = Exchange(session_id=session_id, request=ask, destination=destination, created_at=now(), status="running")
+        turn = Exchange(
+            session_id=session_id,
+            request=ask,
+            destination=destination,
+            created_at=now(),
+            status="running",
+            preset=self.preset(ask.agent),
+        )
         with self.db:
             if not ask.session_id:
                 title = ask.title or " ".join(ask.question.split())[:48]

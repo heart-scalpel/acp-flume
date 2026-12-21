@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncGenerator, Callable
 from typing import Literal
 
@@ -10,8 +11,21 @@ from server.config import Options
 from .codex import Codex
 from .conversations import Conversations, prompt
 from .discussion import Discussions
-from .models import Agent, Ask, Delivery, Exchange, Problem, Return, Session, Thread, Workspace
-from .ports import Desktop, Reviewers
+from .models import (
+    Agent,
+    Ask,
+    Delivery,
+    Exchange,
+    HarnessCatalog,
+    ModelState,
+    Problem,
+    Return,
+    Session,
+    SetLevel,
+    Thread,
+    Workspace,
+)
+from .ports import Desktop, ModelReporter, Reviewers
 from .store import Store
 
 logger = logging.getLogger(__name__)
@@ -30,6 +44,9 @@ class Desk:
         self.codex = codex
         self.pool = pool
         self.agents = agents
+        self.catalogs: dict[str, tuple[float, HarnessCatalog]] = {}
+        self.probes = {agent.name: asyncio.Lock() for agent in agents}
+        self.probe_slots = asyncio.Semaphore(3)
         self.tasks: dict[str, asyncio.Task[None]] = {}
         self.transfers: set[asyncio.Task[None]] = set()
         self.partial: dict[str, list[str]] = {}
@@ -49,7 +66,46 @@ class Desk:
         return turn
 
     def workspace(self, thread: str | None) -> Workspace:
-        return Workspace(agents=self.agents, sessions=self.store.summaries(thread), topics=self.store.topics(thread))
+        agents = [a.model_copy(update={"preset": self.store.preset(a.name)}) for a in self.agents]
+        return Workspace(agents=agents, sessions=self.store.summaries(thread), topics=self.store.topics(thread))
+
+    def agent(self, name: str) -> Agent:
+        for agent in self.agents:
+            if agent.name == name:
+                return agent
+        raise Problem(422, "unknown_agent", "助手未启用，请检查 config.yaml。")
+
+    async def catalog(self, name: str, *, refresh: bool = False) -> HarnessCatalog:
+        self.agent(name)
+        async with self.probes[name]:
+            cached = self.catalogs.get(name)
+            if cached and time.monotonic() - cached[0] < (5 if refresh else 300):
+                return cached[1]
+            async with self.probe_slots:
+                catalog = await self.pool.inspect(name)
+            if cached and cached[1].choices == catalog.choices and cached[1].native == catalog.native:
+                catalog = cached[1]
+            self.catalogs[name] = time.monotonic(), catalog
+            return catalog
+
+    def set_level(self, name: str, request: SetLevel) -> Agent:
+        agent = self.agent(name)
+        preset = None
+        if request.level is not None:
+            cached = self.catalogs.get(name)
+            if not cached or cached[1].id != request.catalog_id or time.monotonic() - cached[0] >= 300:
+                raise Problem(409, "catalog_expired", "助手选项已更新，请核对后重新选择。")
+            catalog = cached[1]
+            preset = next((p for p in catalog.choices if p.level == request.level), None)
+            if not preset or catalog.locked:
+                raise Problem(422, "level_unavailable", catalog.locked or "助手不支持该档位。")
+        current = self.store.preset(name)
+        if current != preset:
+            if (current.level if current else None) != request.previous:
+                raise Problem(409, "level_changed", "另一窗口已更改默认强度，请核对后重新选择。")
+            self.store.set_preset(name, preset)
+            self.notify()
+        return agent.model_copy(update={"preset": preset})
 
     def _preview(self, turn: Exchange) -> Exchange:
         if turn.status == "running" and (chunks := self.partial.get(turn.request.id)):
@@ -100,8 +156,7 @@ class Desk:
             if existing.request != ask:
                 raise Problem(409, "duplicate", "请求编号已被使用，请检查原始请求。")
             return existing
-        if not any(a.name == ask.agent for a in self.agents):
-            raise Problem(422, "unknown_agent", "助手未启用，请检查 config.yaml。")
+        self.agent(ask.agent)
         if len(self.tasks) + len(self.discussions.reviewers) >= 24:
             raise Problem(429, "capacity", "当前请求较多，请稍后再试。")
         turn = self.store.start(ask)
@@ -111,7 +166,9 @@ class Desk:
         self.notify()
         return turn
 
-    async def review(self, turn: Exchange, preview: Callable[[str], None], history: list[Exchange]) -> str:
+    async def review(
+        self, turn: Exchange, preview: Callable[[str], None], history: list[Exchange], report: ModelReporter
+    ) -> str:
         return await self.pool.run(
             turn.request.agent,
             turn.session_id,
@@ -119,6 +176,8 @@ class Desk:
             prompt(turn, history),
             preview,
             task=turn.request.project_task(),
+            preset=turn.preset,
+            report=report,
         )
 
     async def _run(self, turn: Exchange) -> None:
@@ -129,8 +188,12 @@ class Desk:
             chunks.append(text)
             self.notify(preview=True)
 
+        def report(actual: ModelState) -> None:
+            nonlocal turn
+            turn = self.save(turn.model_copy(update={"actual": actual}))
+
         try:
-            answer = await self.review(turn, preview, self.store.recent(turn.session_id))
+            answer = await self.review(turn, preview, self.store.recent(turn.session_id), report)
         except asyncio.CancelledError:
             self.save(turn.model_copy(update={"status": "cancelled"}))
             raise

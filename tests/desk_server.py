@@ -5,7 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import uvicorn
+from pydantic import SecretStr
 
+from acp_flume.acp import ACPAgent
 from server.config import Options
 from server.desk.app import build_app
 from server.desk.codex import Codex
@@ -13,8 +15,18 @@ from server.desk.models import DEFAULT_PORT
 from tests.test_acp import agent
 
 
+def level_peer(name: str, *, trace: Path | None = None, limited: Path | None = None) -> ACPAgent:
+    spec = agent(timeout=25, mode="read-only" if name == "codex" else None, effort_id="custom")
+    env = {**spec.env, "TEST_HARNESS": SecretStr(name)}
+    if trace:
+        env["TEST_CONFIG_LOG"] = SecretStr(str(trace))
+    if limited:
+        env["TEST_LIMITED"] = SecretStr(str(limited))
+    return spec.model_copy(update={"env": env})
+
+
 def peers() -> Options:
-    return Options(acp_agents={"claude": agent(timeout=25), "agy": agent(timeout=25), "codex": agent(mode="read-only")})
+    return Options(acp_agents={name: level_peer(name) for name in ("claude", "agy", "codex")})
 
 
 def local_codex(directory: Path, *, port: int = DEFAULT_PORT) -> Codex:

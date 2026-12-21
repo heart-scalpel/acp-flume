@@ -1,0 +1,254 @@
+.harnesses {
+  flex: none;
+  margin-top: auto;
+  padding: 9px 0 max(13px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+.harness-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1px 9px;
+  padding: 7px 10px;
+  text-align: left;
+  color: var(--ink);
+  transition: background 0.15s;
+}
+.harness-row:where(:hover) {
+  background: var(--soft);
+}
+.harness-row > :first-child {
+  grid-row: 1 / 3;
+  align-self: start;
+  margin-top: 1px;
+}
+.harness-name,
+.harness-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.harness-name {
+  font-size: 13.5px;
+  line-height: 21px;
+  font-weight: 550;
+  letter-spacing: -0.015em;
+}
+.harness-model {
+  grid-column: 2 / -1;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--hint);
+}
+.level-label,
+.level-name,
+.level-reason,
+.model-receipt,
+.level-id {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.level-label {
+  color: var(--second);
+  font-size: 12px;
+  font-weight: 510;
+  gap: 5px;
+}
+.level-label:has(.level-meter) {
+  color: var(--blue-ink);
+}
+.sidebar[data-collapsed="true"] .harness-row {
+  height: 42px;
+  display: flex;
+  padding: 0;
+}
+.sidebar[data-collapsed="true"] .harness-row > :first-child {
+  align-self: center;
+}
+.level-meter {
+  height: 14px;
+  width: 15px;
+  display: inline-flex;
+  align-items: end;
+  gap: 2px;
+  padding-bottom: 1px;
+}
+.level-meter i {
+  width: 3px;
+  height: 5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+.level-meter i:nth-child(2) {
+  height: 9px;
+}
+.level-meter i:last-child {
+  height: 13px;
+}
+.level-meter[data-level="fast"] i:not(:first-child),
+.level-meter[data-level="balanced"] i:last-child {
+  opacity: 0.25;
+}
+.level-agents,
+.level-options fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.level-agents {
+  display: flex;
+  flex-wrap: wrap;
+  background: var(--soft);
+  border-radius: 11px;
+  padding: 4px;
+}
+.level-agents button {
+  min-height: 36px;
+  font-weight: 510;
+  font-size: 13px;
+  padding: 0 8px;
+  color: var(--second);
+  flex: auto;
+}
+.level-agents button:hover {
+  background: var(--canvas);
+}
+.level-agents [aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.level-description,
+.level-choice {
+  display: grid;
+  grid-template-columns: 106px minmax(0, 1fr) 18px;
+  gap: 8px;
+  align-items: center;
+  padding: 0 12px;
+  text-align: left;
+}
+.level-description {
+  color: var(--hint);
+  font-size: 12px;
+  padding-block: 20px 7px;
+}
+.level-description .tool {
+  justify-self: center;
+  height: 22px;
+  width: 28px;
+}
+.level-choice {
+  min-height: 49px;
+  padding-block: 8px;
+  color: var(--body);
+}
+.level-choice:hover:enabled {
+  background: var(--soft);
+}
+.level-choice[aria-pressed="true"] {
+  color: var(--blue-ink);
+  background: var(--sheet);
+}
+.level-choice:disabled:not([aria-pressed="true"]) {
+  color: var(--muted);
+}
+.level-choice:disabled:not([aria-pressed="true"]) .level-meter {
+  opacity: 0.45;
+}
+.level-name {
+  font-weight: 540;
+  font-size: 13.5px;
+  gap: 10px;
+}
+.level-detail {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.level-reason,
+.level-id,
+.level-note {
+  font-size: 12.5px;
+  color: var(--hint);
+  line-height: 1.65;
+  margin: 10px 0 0;
+}
+.level-id {
+  margin-top: 14px;
+}
+.level-id code {
+  overflow-wrap: anywhere;
+  color: var(--second);
+  font-size: 12px;
+}
+.level-note {
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+  margin-top: 16px;
+}
+.level-options .problem button {
+  font-weight: 540;
+  padding: 3px 7px;
+}
+.model-receipt {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--hint);
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  overflow-wrap: anywhere;
+}
+.model-receipt span {
+  color: var(--second);
+  font-weight: 550;
+  border-radius: 4px;
+  background: var(--soft);
+  padding: 1px 5px;
+}
+.harness-row .danger {
+  color: var(--danger);
+}
+@media (max-height: 560px) {
+  .harnesses {
+    padding-block: 4px;
+    max-height: 38dvh;
+    overflow: auto;
+  }
+  .harness-row {
+    padding-block: 4px;
+  }
+}
+@media (max-width: 540px) {
+  .mast > button.strength-trigger {
+    padding-inline: 5px;
+    flex: none;
+    gap: 4px;
+  }
+  .discussion .strength-trigger span {
+    display: none;
+  }
+  .level-agents button {
+    font-size: 12px;
+    gap: 4px;
+    padding-inline: 3px;
+  }
+  .level-choice,
+  .level-description {
+    padding-inline: 8px;
+    grid-template-columns: 88px minmax(0, 1fr) 16px;
+    gap: 5px;
+  }
+  .level-name {
+    gap: 6px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 365px) {
+  .level-agents .agent-logo {
+    display: none;
+  }
+}

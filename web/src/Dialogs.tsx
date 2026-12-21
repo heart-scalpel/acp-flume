@@ -1,9 +1,8 @@
 import { useInfiniteQuery } from "@tanstack/react-query"
-import { ArrowLeftRight, Check, CornerUpLeft, Globe, MessageSquare, Plus, Search } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { api } from "./api"
 import type { Exchange, Session, Thread } from "./contract"
-import { CopyButton, Loading, Modal, nameOf, Retry } from "./ui"
+import { CopyButton, Icon, Loading, Modal, nameOf, Retry } from "./ui"
 
 export function ContextDialog({
   initial,
@@ -19,10 +18,9 @@ export function ContextDialog({
   const [value, setValue] = useState(initial)
   return (
     <Modal title="补充上下文" close={close}>
-      <p className="hint">
-        粘贴与本轮问题有关的事实、约束或摘录。内容会随问题发送给所选助手，请先移除敏感信息。
-      </p>
+      <p className="hint">这段内容会随问题一起发送。多人讨论中，所有成员都能看到。</p>
       <textarea
+        data-focus=""
         className="context-field"
         rows={8}
         placeholder="例如，方案要点、必须满足的约束和还没验证的风险…"
@@ -80,7 +78,7 @@ function Option({
         <span>{name}</span>
         {disabled ? <small>已尝试回传，请核对聊天</small> : note && <small>{note}</small>}
       </span>
-      {active && <Check size={16} className="selected-check" />}
+      {active && <Icon name="check" size={16} />}
     </button>
   )
 }
@@ -120,7 +118,7 @@ export function RouteDialog({
   const all = threads.data?.pages.flatMap((page) => page.items) ?? []
   const options = all.filter((t) => t.id !== origin)
   return (
-    <Modal title={manual ? "回传这条回复" : "选择回传位置"} close={close}>
+    <Modal kind="routes" title={manual ? "回传这条回复" : "选择回传位置"} close={close}>
       <p className="hint">
         {manual
           ? "将本轮问题和完整回复发送至选定聊天。"
@@ -129,7 +127,7 @@ export function RouteDialog({
       <div className="route-list">
         {!manual && (
           <Option
-            icon={<Globe />}
+            icon={<Icon name="webOnly" />}
             name={onlyWeb.title}
             active={chosen.id === "web"}
             choose={() => setChosen(onlyWeb)}
@@ -137,7 +135,7 @@ export function RouteDialog({
         )}
         {origin && (
           <Option
-            icon={<CornerUpLeft />}
+            icon={<Icon name="reply" />}
             name="发起聊天"
             disabled={unavailable.has(origin)}
             note={all.find((t) => t.id === origin)?.title ?? `Codex · ${origin.slice(-8)}`}
@@ -146,15 +144,15 @@ export function RouteDialog({
           />
         )}
         <Option
-          icon={<Plus />}
+          icon={<Icon name="plus" />}
           name={newThread.title}
           disabled={unavailable.has("new")}
           active={chosen.id === "new"}
           choose={() => setChosen(newThread)}
         />
       </div>
-      <label className="search-box">
-        <Search size={16} />
+      <label className="search">
+        <Icon name="search" size={16} />
         <input
           type="search"
           value={input}
@@ -175,7 +173,7 @@ export function RouteDialog({
           options.map((t) => (
             <Option
               key={t.id}
-              icon={<MessageSquare />}
+              icon={<Icon name="chat" />}
               name={t.title}
               disabled={unavailable.has(t.id)}
               note={t.id.slice(-8)}
@@ -215,55 +213,6 @@ export function RouteDialog({
         >
           {manual ? "确认回传" : "确认"}
         </button>
-      </div>
-    </Modal>
-  )
-}
-
-export function Guide({ close }: { close: () => void }) {
-  return (
-    <Modal title="在 Codex 和 Web 之间协作" close={close}>
-      <div className="guide">
-        <section>
-          <h3>让多人一起评审</h3>
-          <p>
-            选择「新建讨论」，或在 Codex 里说「用 $acp-flume 请 Claude 和 agy 发起实时讨论」。
-            每个议题绑定一个新 Codex
-            聊天。这里实时显示原文，收齐后综合一次。聊天开着时，尚未同步的原文会随下一次发给 Codex
-            的提问或综合一起送达，不会逐条触发回答。
-          </p>
-          <p>
-            讨论区和绑定聊天的发言、上下文及最终回答对成员公开。选「仅发布」不要求回答，输入 @
-            加名字和空格只点名一人。下次作答会自动带入公开记录，点「回答依据」核对原文和缺失项。
-          </p>
-          <p>
-            勾选「更新共同要求」让全员知道范围已变，无需全员重答。选「新一轮」会停止旧评审并重新点名全体。委托
-            Codex 主持后会再互评两轮，暂停后已发出的邀请可以答完。
-          </p>
-        </section>
-        <section>
-          <h3>只请一位助手</h3>
-          <p>
-            安装本机技能后，在聊天里直接说明要请哪位助手协作。Codex 会提取相关上下文，默认在发起聊天里回答。
-          </p>
-          <blockquote>用 $acp-flume 请 Claude 评审刚才的方案，只发目标和约束。</blockquote>
-        </section>
-        <section>
-          <h3>在这里继续追问</h3>
-          <p>
-            从左侧打开会话，展开上下文查看实际发送的资料。来自 Codex
-            的会话默认回传给发起聊天。切换助手请新建会话。
-          </p>
-        </section>
-        <section>
-          <h3>
-            <ArrowLeftRight size={16} />
-            选择回传位置
-          </h3>
-          <p>
-            已有聊天收到的是排队消息，打开该聊天后可查看或继续处理。新聊天会启动第一轮。单条回复也可以单独回传。
-          </p>
-        </section>
       </div>
     </Modal>
   )

@@ -11,7 +11,7 @@ from server.config import Options
 from server.delegation import DirectAgent
 from server.desk.codex import Codex, Rpc
 from server.desk.conversations import Conversations
-from server.desk.models import Failure, Problem, Thread
+from server.desk.models import Failure, ModelState, Problem, Thread
 from server.desk.ports import Progress
 
 from . import protocol as wire
@@ -82,6 +82,9 @@ class Worker:
         def preview(text: str) -> None:
             emit(wire.Reply(id=call.id, body=wire.Chunk(text=text)))
 
+        def report(actual: ModelState) -> None:
+            emit(wire.Reply(id=call.id, body=wire.Configured(actual=actual)))
+
         def record(thread: Thread, status: Progress) -> None:
             emit(wire.Reply(id=call.id, body=wire.Recorded(thread=thread, status=status)))
 
@@ -90,13 +93,24 @@ class Worker:
             if not isinstance(action, wire.Direct) or action.agent not in self.direct:
                 raise Problem(403, "route", "网关仅允许已启用的 ACP 直连路由。")
             return await self.direct[action.agent].invoke(action.question)
-        if isinstance(action, wire.Review | wire.Discuss):
+        if isinstance(action, wire.Review | wire.Discuss | wire.InspectModels):
             if action.agent not in self.enabled:
                 raise Problem(422, "unknown_agent", "助手未启用。")
+            if isinstance(action, wire.InspectModels):
+                return await self.pool.inspect(action.agent)
             if isinstance(action, wire.Discuss):
-                return await self.pool.discuss(action.agent, action.text, preview, task=action.task)
+                return await self.pool.discuss(
+                    action.agent, action.text, preview, task=action.task, preset=action.preset, report=report
+                )
             return await self.pool.run(
-                action.agent, action.session, action.question, action.cold, preview, task=action.task
+                action.agent,
+                action.session,
+                action.question,
+                action.cold,
+                preview,
+                task=action.task,
+                preset=action.preset,
+                report=report,
             )
         if isinstance(action, wire.Search):
             return await self.codex.list_threads(action.query, action.cursor)

@@ -16,14 +16,17 @@ from sluice import load_app_config
 from sluice.core.config import get_settings
 from starlette.middleware.base import RequestResponseEndpoint
 
+from acp_flume.acp import AgentName
 from server.config import Options
 
 from .codex import Codex
 from .models import (
     READY,
+    Agent,
     Ask,
     Exchange,
     Failure,
+    HarnessCatalog,
     HostCommand,
     Id,
     Note,
@@ -31,6 +34,7 @@ from .models import (
     Problem,
     Return,
     Session,
+    SetLevel,
     Threads,
     Topic,
     Workspace,
@@ -135,6 +139,14 @@ def workspace_app(
     @app.get("/api/workspace")
     async def workspace(thread: Id | None = None) -> Workspace:
         return desk.workspace(thread)
+
+    @app.get("/api/harnesses/{agent}")
+    async def harness(agent: AgentName, refresh: bool = False) -> HarnessCatalog:
+        return await desk.catalog(agent, refresh=refresh)
+
+    @app.post("/api/harnesses/{agent}")
+    async def set_level(agent: AgentName, request: SetLevel) -> Agent:
+        return desk.set_level(agent, request)
 
     @app.get("/api/events")
     async def events() -> StreamingResponse:

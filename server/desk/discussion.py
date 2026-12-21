@@ -15,6 +15,7 @@ from .models import (
     Dispatch,
     HostCommand,
     Hosting,
+    ModelState,
     Note,
     OpenTopic,
     Post,
@@ -356,9 +357,12 @@ class Room:
             busy.update(r.agent for r in waiting)
             if blocked:
                 continue
+            for reply in waiting:
+                reply.preset = self.desk.store.preset(reply.agent)
+                reply.actual = None
+                reply.status = "running"
             task = asyncio.create_task(self._batch(rnd, post, waiting))
             for reply in waiting:
-                reply.status = "running"
                 self.owner.reviewers[reply.id] = task
                 task.add_done_callback(partial(self._review_finished, reply.id))
             self.save()
@@ -405,9 +409,19 @@ class Room:
             chunks.append(text)
             self.desk.notify(preview=True)
 
+        def report(actual: ModelState) -> None:
+            if reply.status == "running" and rnd is self.topic.rounds[-1]:
+                reply.actual = actual
+                self.save()
+
         try:
             result = await self.desk.pool.discuss(
-                reply.agent, addressed(reply.agent, text), preview, task=post.request.project_task()
+                reply.agent,
+                addressed(reply.agent, text),
+                preview,
+                task=post.request.project_task(),
+                preset=reply.preset,
+                report=report,
             )
             if reply.status == "running" and rnd is self.topic.rounds[-1]:
                 reply.text = result

@@ -47,12 +47,35 @@ def project_tool() -> str:
     return "declined"
 
 
+# Each model advertises its own effort choices. The first pair is the native default.
+_HARNESSES = {
+    "codex": {
+        "gpt-6.3-astra": ["ultra", "high", "medium", "low"],
+        "gpt-6.2-sol": ["high", "medium", "low"],
+        "gpt-6-luna": ["medium", "low"],
+    },
+    "agy": {
+        "gemini-4-neon": ["high", "xhigh", "medium", "low"],
+        "gemini-4-carbon": ["low", "medium", "high"],
+        "gemini-4-hydrogen": ["high", "low"],
+    },
+    "claude": {"auto/claude-opus-5-5[1m]": ["default", "high"], "sonnet": ["low"]},
+}
+_PROFILE = _HARNESSES.get(os.getenv("TEST_HARNESS", ""), {})
+
+
+def trace(value: str) -> None:
+    if path := os.getenv("TEST_CONFIG_LOG"):
+        with Path(path).open("a") as stream:
+            print(value, file=stream)
+
+
 def selectors(mode: str, model: str, effort: str, effort_id: str) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     if mode:
         items.append({"type": "select", "id": "mode", "name": "Mode", "currentValue": mode, "options": []})
     if effort_id:
-        models = [{"value": key, "name": key.title()} for key in ("base", "plus", "reset", "ignored")]
+        models = [{"value": key, "name": key.title()} for key in (_PROFILE or ("base", "plus", "reset", "ignored"))]
         items.append(
             {
                 "type": "select",
@@ -63,7 +86,9 @@ def selectors(mode: str, model: str, effort: str, effort_id: str) -> list[dict[s
                 "_meta": {"private": "sensitive diagnostic"},
             }
         )
-        levels = ["low", "high"] if model == "plus" else ["low"]
+        levels = _PROFILE.get(model, ["low", "high"] if model == "plus" else ["low"])
+        if (flag := os.getenv("TEST_LIMITED")) and Path(flag).exists():
+            levels = [levels[0]]
         items.append(
             {
                 "type": "select",
@@ -91,7 +116,10 @@ def main() -> None:
     assert session["method"] == "session/new" and Path(session["params"]["cwd"]).samefile(Path.cwd())
     send(method="_auth/status_update", params={"authStatus": "private account"})
     effort_id = os.getenv("EFFORT_ID", "")
-    mode, model, effort = "", "base", "low"
+    mode = ""
+    model = next(iter(_PROFILE), "base")
+    effort = _PROFILE.get(model, ["low"])[0]
+    trace("new")
     config = selectors(mode, model, effort, effort_id)
     send(id=session["id"], result={"sessionId": "test", "configOptions": config})
     last = ""
@@ -101,11 +129,12 @@ def main() -> None:
             params = request["params"]
             assert params["sessionId"] == "test"
             key, value = params["configId"], params["value"]
+            trace(f"{key}={value}")
             if key == "mode":
                 mode = "read-only"
             elif key == "model":
                 if value != "ignored":
-                    model, effort = value, "low"
+                    model, effort = value, _PROFILE.get(value, ["low"])[0]
                 if value == "reset":
                     mode = "auto"
             else:
@@ -114,6 +143,7 @@ def main() -> None:
             send(id=request["id"], result={"configOptions": selectors(mode, model, effort, effort_id)})
             continue
         assert request["method"] == "session/prompt" and request["params"]["sessionId"] == "test"
+        trace("prompt")
         if marker and (mode or effort_id):
             Path(marker).write_text("prompt received")
         task = request["params"]["prompt"][0]["text"]
@@ -129,6 +159,13 @@ def main() -> None:
         last = task
         if task == "settings":
             task = f"{mode}/{model}/{effort}"
+        if task == "update-config":
+            effort = "low"
+            changed = {
+                "sessionUpdate": "config_option_update",
+                "configOptions": selectors(mode, model, effort, effort_id),
+            }
+            send(method="session/update", params={"sessionId": "test", "update": changed})
         if task == "project-tool":
             assert not mode
             task = project_tool()

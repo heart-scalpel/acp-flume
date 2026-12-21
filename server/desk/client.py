@@ -314,6 +314,7 @@ def _run(args: argparse.Namespace, client: httpx.Client, thread: str) -> None:
             {
                 **info,
                 "agent": turn.request.agent,
+                "actual": turn.actual.model_dump() if turn.actual else None,
                 "answer": turn.answer,
                 "deliveries": [d.model_dump() for d in turn.deliveries],
             },

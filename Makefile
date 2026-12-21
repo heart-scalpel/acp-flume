@@ -142,7 +142,7 @@ link-skill:
 
 verify-web: web/node_modules/.installed
 	uv run --locked mypy --follow-untyped-imports server/desk skills/acp-flume/scripts/flume
-	uv run --locked pytest tests/test_desk.py tests/test_desk_setup.py tests/test_public_discussion.py
+	uv run --locked pytest tests/test_desk.py tests/test_desk_setup.py tests/test_public_discussion.py tests/test_levels.py
 	npm --prefix web run typecheck
 	npm --prefix web run lint
 	npm --prefix web run build

@@ -3,14 +3,18 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from weakref import WeakValueDictionary
+
+from langchain_core.tools import ToolException
 
 from acp_flume.acp import MAX_PROMPT_CHARS, ACPConversation, open_conversation
 from server.config import Options
 
-from .models import Exchange, ProjectTask
+from .levels import configure, confirm, inspect_levels, reported
+from .models import Exchange, HarnessCatalog, ModelState, Preset, Problem, ProjectTask
+from .ports import ModelReporter
 from .projects import NativeRun, Projects, Toolchain
 
 
@@ -40,6 +44,7 @@ class _Live:
     stack: AsyncExitStack
     conversation: ACPConversation
     project: tuple[str, str, Toolchain] | None
+    preset: Preset | None
     expiry: asyncio.TimerHandle | None = None
 
 
@@ -80,25 +85,72 @@ class Conversations:
             await stack.enter_async_context(self.capacity)
             yield run
 
-    def _open(self, agent: str, run: NativeRun | None) -> AbstractAsyncContextManager[ACPConversation]:
-        spec = self.options.acp_agents[agent]
-        return open_conversation(
+    async def inspect(self, agent: str) -> HarnessCatalog:
+        return await inspect_levels(agent, self.options.acp_agents[agent])
+
+    @asynccontextmanager
+    async def _open(self, agent: str, run: NativeRun | None, preset: Preset | None) -> AsyncIterator[ACPConversation]:
+        spec = configure(agent, self.options.acp_agents[agent], preset)
+        session = open_conversation(
             run.toolchain.configure(spec) if run else spec,
             max_chars=self.options.limits.max_tool_chars,
             project=run.directory if run else None,
         )
+        async with AsyncExitStack() as stack:
+            try:
+                conversation = await stack.enter_async_context(session)
+            except ToolException as exc:
+                if not preset:
+                    raise
+                raise Problem(409, "level_unconfirmed", "无法确认该档位，未发送问题。请检查助手或恢复原生。") from exc
+            yield conversation
+
+    async def _prompt(
+        self,
+        agent: str,
+        conversation: ACPConversation,
+        run: NativeRun | None,
+        preset: Preset | None,
+        report: ModelReporter | None,
+        text: str,
+        on_text: Callable[[str], None],
+        *,
+        limit: int = 16_000,
+    ) -> str:
+        def publish(state: ModelState) -> None:
+            if run:
+                run.actual = state
+            if report:
+                report(state)
+
+        if run:
+            run.mode = conversation.mode
+        active = reported(agent, conversation.selectors)
+        confirm(agent, active, preset)
+        if active.model or active.reasoning_effort:
+            publish(active)
+        answer = await conversation.prompt(text, on_text=on_text, max_input_chars=limit, interaction=run)
+        final = reported(agent, conversation.selectors)
+        if final != active:
+            publish(final)
+        return answer
 
     async def discuss(
-        self, agent: str, text: str, on_text: Callable[[str], None], *, task: ProjectTask | None = None
+        self,
+        agent: str,
+        text: str,
+        on_text: Callable[[str], None],
+        *,
+        task: ProjectTask | None = None,
+        preset: Preset | None = None,
+        report: ModelReporter | None = None,
     ) -> str:
         # Independent agents share only the public record, never a private ACP session.
         async with (
             self._slot(agent, task) as run,
-            self._open(agent, run) as conversation,
+            self._open(agent, run, preset) as conversation,
         ):
-            if run:
-                run.mode = conversation.mode
-            return await conversation.prompt(text, on_text=on_text, max_input_chars=MAX_PROMPT_CHARS, interaction=run)
+            return await self._prompt(agent, conversation, run, preset, report, text, on_text, limit=MAX_PROMPT_CHARS)
 
     async def run(
         self,
@@ -109,26 +161,31 @@ class Conversations:
         on_text: Callable[[str], None],
         *,
         task: ProjectTask | None = None,
+        preset: Preset | None = None,
+        report: ModelReporter | None = None,
     ) -> str:
         key = f"{agent}:{session}"
         async with self._slot(agent, task) as run:
-            # Switching between Web and Codex invalidates both the old privileges
-            # and its cached history. Rebuild from the latest successful exchanges.
+            # A different project or preset needs a fresh process. Never reconfigure
+            # an in-flight conversation. Rebuild from successful exchanges only.
             project = (run.task.thread, run.task.project, run.toolchain) if run else None
-            if key in self.idle and self.idle[key].project != project:
+            cached = self.idle.get(key)
+            if cached and (
+                cached.project != project
+                or cached.preset != preset
+                or (preset and reported(agent, cached.conversation.selectors).level != preset.level)
+            ):
                 self._expire(key)
             live = self.idle.pop(key, None)
             if live is None:
                 question = cold
                 stack = AsyncExitStack()
-                conversation = await stack.enter_async_context(self._open(agent, run))
-                live = _Live(stack, conversation, project)
+                conversation = await stack.enter_async_context(self._open(agent, run, preset))
+                live = _Live(stack, conversation, project, preset)
             elif live.expiry:
                 live.expiry.cancel()
-            if run:
-                run.mode = live.conversation.mode
             try:
-                answer = await live.conversation.prompt(question, on_text=on_text, interaction=run)
+                answer = await self._prompt(agent, live.conversation, run, preset, report, question, on_text)
             except BaseException:
                 await live.stack.aclose()
                 raise

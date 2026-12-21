@@ -1,15 +1,13 @@
-import { memo, useContext } from "react"
+import { memo } from "react"
 import Markdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { type Anchor, markQuotes } from "./points"
-import { RegisterAnswer, type Source } from "./Reader"
 
 const plugins = [remarkGfm]
 
-function Prose({ text, anchors, ...source }: Source & { text: string; anchors?: Anchor[] }) {
-  const register = useContext(RegisterAnswer)
+function Prose({ text, anchors }: { text: string; anchors?: Anchor[] }) {
   return (
-    <div className="prose" ref={(body) => (body ? register?.(body, source) : undefined)}>
+    <div className="prose">
       <Markdown
         remarkPlugins={plugins}
         rehypePlugins={anchors?.length ? [[markQuotes, { anchors }]] : []}

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from acp_flume.acp import ACPAgent, AgentName
+from acp_flume.acp import ACPAgent, AgentName, Selection
 
 DEFAULT_PORT = 2028
 MAX_REFERENCE_BYTES = 900_000
@@ -30,11 +30,45 @@ class Contract(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+type Strength = Literal["fast", "balanced", "deep"]
+type ModelLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+class ModelState(Contract):
+    """Only values reported by ACP. Native defaults may not expose both selectors."""
+
+    model: Selection | None
+    model_name: ModelLabel | None
+    reasoning_effort: Selection | None
+    level: Strength | None
+
+
+class Preset(ModelState):
+    level: Strength
+    model: Selection
+    model_name: ModelLabel
+    reasoning_effort: Selection
+
+
+class HarnessCatalog(Contract):
+    id: Id
+    native: ModelState
+    choices: list[Preset] = Field(max_length=3)
+    locked: str | None
+
+
+class SetLevel(Contract):
+    catalog_id: Id | None
+    previous: Strength | None
+    level: Strength | None
+
+
 class Agent(Contract):
     name: AgentName
     mode: str | None
     model: str | None
     isolated_mode: str | None = None
+    preset: Preset | None = None
 
     @classmethod
     def from_spec(cls, name: str, spec: ACPAgent) -> Self:
@@ -124,6 +158,8 @@ class Exchange(Contract):
 
     session_id: Id
     request: Ask
+    preset: Preset | None = None
+    actual: ModelState | None = None
     destination: Destination
     created_at: int
     status: Status
@@ -232,6 +268,8 @@ class Dispatch(Record):
 class Reply(Record):
     id: Id = Field(default_factory=uid)
     agent: AgentName
+    preset: Preset | None = None
+    actual: ModelState | None = None
     status: Literal["waiting", "running", "completed", "failed", "cancelled"] = "waiting"
     sync: SyncState = "pending"
     text: str = Field(default="", max_length=128_000, repr=False)

@@ -4,15 +4,18 @@ import json
 from pathlib import Path
 
 from .models import (
+    Agent,
     Ask,
     Contract,
     Exchange,
     Failure,
+    HarnessCatalog,
     HostCommand,
     Note,
     OpenTopic,
     Return,
     Session,
+    SetLevel,
     Threads,
     Topic,
     Workspace,
@@ -21,6 +24,9 @@ from .models import (
 
 class Api(Contract):
     workspace: Workspace
+    agent: Agent
+    catalog: HarnessCatalog
+    level: SetLevel
     session: Session
     exchange: Exchange
     ask: Ask

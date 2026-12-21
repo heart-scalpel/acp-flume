@@ -1,238 +1,532 @@
-@media (max-width: 1024px) {
+@media (min-width: 761px) {
+  .pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+  }
+  .pair .answer:first-child {
+    padding-right: 30px;
+  }
+  .pair .answer + .answer {
+    border-left: 1px solid var(--line);
+    padding-left: 30px;
+  }
+}
+@media (min-width: 1650px) {
   :root {
-    --sidebar: 238px;
-    --gutter: 26px;
+    --width: 884px;
+    --body-size: 16.5px;
   }
-  .choice {
-    padding: 14px 12px;
-    gap: 7px;
+  .column {
+    padding-top: clamp(38px, 8vh, 110px);
   }
-  .choice-icon {
-    width: 26px;
+}
+@media (max-height: 800px) and (min-width: 761px) {
+  .mast {
+    min-height: 62px;
   }
-  .choices {
-    gap: 9px;
+  .column {
+    padding-top: 19px;
+    padding-bottom: 22px;
   }
-  .topbar {
-    padding: 0 15px;
-    gap: 10px;
+  h1 {
+    font-size: 28px;
+  }
+  .voices,
+  .verdict {
+    margin-top: 21px;
+  }
+  .verdict {
+    padding-top: 18px;
+  }
+  .verdict .prose > :first-child:is(h1, h2, h3),
+  .verdict[data-brief] .prose > p:only-child {
+    margin-top: 7px;
+  }
+  .prose {
+    margin-top: 7px;
+  }
+  .dock {
+    padding-bottom: 30px;
+  }
+}
+@media (max-width: 1023px) {
+  :root {
+    --width: min(828px, 100% - 72px);
+  }
+  .column {
+    padding-top: 30px;
+  }
+  .mast {
+    min-height: 68px;
+    padding-inline: 32px;
+  }
+  h1 {
+    font-size: 28px;
+  }
+  .pair .answer:first-child {
+    padding-right: 22px;
+  }
+  .pair .answer + .answer {
+    padding-left: 22px;
+  }
+  .actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .actions .tool {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (hover: none) {
+  .actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .actions .tool {
+    width: 44px;
+    height: 44px;
   }
 }
 @media (max-width: 760px) {
   :root {
-    --gutter: 18px;
-    --bar: 56px;
+    --width: calc(100vw - 48px);
+    --body-size: 15.5px;
+    --lead: 1.8;
   }
-  .topbar {
-    padding: 0 10px;
-    gap: 7px;
+  .mast {
+    min-height: 64px;
+    padding-inline: 23px;
+    gap: 9px;
   }
-  .page-title {
-    margin-left: 4px;
+  .mast .lockup {
+    width: 116px;
   }
-  .linked {
-    display: none;
-  }
-  .drawer {
-    width: min(310px, 86vw);
-    max-width: none;
-    max-height: none;
-    height: 100dvh;
-    padding: 0;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-  }
-  .drawer .sidebar {
-    width: 100%;
-    height: 100%;
-    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
-  }
-  .brand {
-    padding-right: 13px;
-  }
-  .side-tools {
-    padding-top: 8px;
-  }
-  kbd {
-    display: none;
-  }
-  .compose-area {
-    padding: 10px 0 max(12px, env(safe-area-inset-bottom));
-  }
-  .blank .compose-area {
-    padding: 30px 0 12vh;
-  }
-  .composer {
-    padding: 12px 9px 9px;
-    border-radius: 15px;
-  }
-  .composer textarea,
-  .context-field,
-  .search-box input {
-    font-size: 16px;
-  }
-  .composer textarea {
-    min-height: 55px;
-    max-height: 20dvh;
-  }
-  .blank textarea {
-    min-height: 90px;
-  }
-  .actions {
-    gap: 2px;
-    margin-top: 6px;
-  }
-  .actions .quiet {
-    padding-inline: 6px;
+  .mast > button:where(:not(.tool)) {
+    height: 38px;
     font-size: 13px;
-    gap: 5px;
   }
-  .route-button {
-    flex-shrink: 1;
-    max-width: 46%;
+  .column {
+    padding: 23px 0 32px;
   }
-  .keys {
-    display: none;
+  h1 {
+    font-size: 25px;
+    letter-spacing: -0.036em;
   }
-  .footnote {
-    padding-top: 9px;
-    justify-content: center;
+  .voices {
+    gap: 16px;
+    margin-top: 20px;
   }
-  button,
-  .small {
-    min-height: 44px;
+  .pair .answer:first-child {
+    padding-right: 0;
   }
-  .icon,
-  .submit {
-    width: 44px;
+  .pair .answer + .answer {
+    padding-left: 0;
   }
-  .context-chip .quiet,
-  .context-chip .icon {
-    min-height: 44px;
-  }
-  .context-chip .icon {
-    width: 44px;
-  }
-  .submit {
-    height: 44px;
-  }
-  .new,
-  .primary,
-  .secondary {
-    min-height: 44px;
-  }
-  .actions > .quiet:first-child {
-    flex: none;
-  }
-  .welcome h1 {
-    font-size: 24px;
-  }
-  .welcome p {
-    font-size: 13px;
-    margin: 7px 0 22px;
-  }
-  .flow {
-    width: 178px;
-    margin-bottom: 13px;
-  }
-  .transcript {
-    padding-block: 20px 4px;
-  }
-  .question {
-    max-width: 92%;
-    padding: 12px 15px;
-  }
-  .answer {
-    margin-top: 21px;
-  }
-  .exchange + .exchange {
-    margin-top: 24px;
-  }
-  dialog {
-    padding: 14px 16px 18px;
-    width: calc(100vw - 28px);
-    max-height: calc(100dvh - 24px);
-  }
-  .dialog-head {
-    margin-bottom: 4px;
-  }
-  .thread-list {
-    max-height: 25dvh;
-  }
-  .option {
-    min-height: 44px;
-  }
-}
-@media (max-width: 540px), (min-width: 761px) and (max-width: 838px) {
-  .choices {
-    margin-bottom: 14px;
+  .byline {
+    min-height: 40px;
     gap: 8px;
   }
-  .choice {
-    position: relative;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
+  .byline h2 {
+    font-size: 15px;
+  }
+  .byline .agent-logo {
+    width: 23px;
+    height: 23px;
+  }
+  .actions {
+    gap: 0;
+  }
+  .actions .tool {
+    width: 42px;
+    height: 42px;
+  }
+  .prose {
+    margin-top: 3px;
+  }
+  .verdict {
+    margin-top: 22px;
+    padding-top: 14px;
+  }
+  .verdict .prose > :first-child:is(h1, h2, h3),
+  .verdict[data-brief] .prose > p:only-child {
+    font-size: 20px;
+    margin: 3px 0 5px;
+  }
+  .reference {
+    width: 26px;
+  }
+  .reference:after {
+    position: absolute;
+    inset: -5px -3px;
+    content: "";
+  }
+  .reference span {
+    width: 19px;
+    height: 19px;
+  }
+  .dock {
+    padding-bottom: max(31px, env(safe-area-inset-bottom));
+  }
+  .typing {
+    padding: 10px;
+    gap: 9px;
+  }
+  .recipient {
+    font-size: 13px;
     gap: 5px;
-    padding: 12px 4px;
-    border-radius: 11px;
+    padding: 7px 6px;
   }
-  .choice-icon {
-    height: 26px;
+  .target:after {
+    margin-left: 7px;
   }
-  .choice-text {
-    max-width: 100%;
-    gap: 3px;
-  }
-  .choice-text b {
+  .typing textarea::placeholder {
     font-size: 14px;
   }
-  .radio-check {
-    position: absolute;
-    right: 7px;
-    top: 7px;
-    width: 13px;
-    height: 13px;
+  .options {
+    left: 3px;
+    min-width: 223px;
   }
-  .topbar .quiet span {
-    display: none;
+  .options button {
+    min-height: 44px;
   }
-}
-@media (max-width: 360px) {
-  :root {
-    --gutter: 12px;
+  .people {
+    gap: 6px;
   }
-  .route-button {
-    max-width: 40%;
+  .people button {
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 5px;
+    height: 36px;
   }
-  .actions .quiet {
+  .start h1 {
+    font-size: 27px;
+    margin-bottom: 24px;
+  }
+  .start {
+    width: var(--width);
+  }
+  .who-caption {
+    font-size: 11.5px;
+    top: calc(100% + 5px);
+  }
+  .search input {
+    font-size: 16px;
+  }
+  .dialog-bar h2 {
+    font-size: 17px;
+  }
+  .dialog-bar .tool,
+  .quoting .tool {
+    height: 40px;
+    width: 40px;
+  }
+  .quoting {
+    padding: 0 0 3px;
+    margin: 5px 8px 0 15px;
+    gap: 7px;
+  }
+  .quoting .tool {
+    flex: none;
+  }
+  .followup {
+    margin-top: 23px;
+    padding: 9px 15px;
+  }
+  .send-actions {
+    gap: 4px;
+  }
+  .actions > .more-actions .tool {
+    width: 33px;
+    height: 38px;
+  }
+  .action-menu button {
+    min-height: 42px;
+    font-size: 14px;
+  }
+  .context-field {
+    font-size: 16px;
+  }
+  .progress-note,
+  .interrupted,
+  .receipt {
     font-size: 12px;
   }
 }
-@media (max-height: 640px) {
-  .blank .compose-area {
-    padding: 18px 0;
+@media (max-width: 540px) {
+  :root {
+    --width: calc(100vw - 40px);
+    --body-size: 15px;
   }
-  .flow {
+  .mast {
+    min-height: 60px;
+    padding-inline: 20px;
+    gap: 7px;
+  }
+  .mast .lockup {
+    width: 111px;
+  }
+  h1 {
+    font-size: 23px;
+  }
+  .column {
+    padding-top: 20px;
+  }
+  .start h1 {
+    font-size: 25px;
+  }
+  .people {
+    flex-basis: 100%;
+    gap: 5px;
+  }
+  .people button {
+    flex: auto;
+    padding-inline: 5px;
+  }
+  .starter textarea {
+    flex-basis: calc(100% - 88px);
+    padding-top: 4px;
+    min-height: 66px;
+  }
+  :where(.starter) .send-actions {
+    order: 1;
+  }
+  .starter .people {
+    order: 2;
+  }
+  .restore button {
+    min-height: 38px;
+  }
+  .actions .tool {
+    width: 39px;
+  }
+  .dock {
+    width: calc(var(--width) + 6px);
+  }
+  .send {
+    width: 37px;
+    height: 37px;
+  }
+  .typing {
+    gap: 7px;
+    padding-inline: 9px;
+  }
+  .typing textarea {
+    padding: 0 2px;
+  }
+  .recipient span {
+    max-width: 79px;
+  }
+  .start {
+    padding-bottom: 18dvh;
+  }
+  .byline time {
+    font-size: 11.5px;
+  }
+  .relay {
+    font-size: 12px;
+  }
+  .byline .actions .tool {
+    width: 30px;
+  }
+  .restore {
+    gap: 2px;
+  }
+  .restore button {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+  .send-actions {
+    gap: 1px;
+  }
+  dialog:not(.history) {
+    padding-inline: 15px;
+  }
+  .option-label,
+  .hint {
+    font-size: 13px;
+  }
+  .who-caption {
+    column-gap: 10px;
+  }
+}
+@media (max-width: 368px) {
+  :root {
+    --width: calc(100vw - 32px);
+  }
+  h1 {
+    font-size: 21.5px;
+  }
+  .mast {
+    padding-inline: 16px;
+  }
+  .people button {
+    font-size: 11.5px;
+    gap: 3px;
+    padding-inline: 3px;
+  }
+  .people button .ic {
+    width: 11px;
+  }
+  .people .agent-logo {
+    width: 15px;
+    height: 15px;
+  }
+  .people {
+    gap: 3px;
+  }
+  .target:after {
+    margin-left: 4px;
+  }
+  .recipient {
+    font-size: 12px;
+    gap: 4px;
+    padding-inline: 3px;
+  }
+  .typing {
+    gap: 4px;
+  }
+  .typing textarea::placeholder {
+    font-size: 13px;
+  }
+  .options {
+    min-width: 210px;
+  }
+  .byline {
+    gap: 7px;
+  }
+  .byline time {
     display: none;
   }
-  .welcome p {
-    margin-bottom: 15px;
+  .starter textarea {
+    flex-basis: calc(100% - 82px);
   }
-  .welcome h1 {
-    font-size: 21px;
+  .recipient span {
+    max-width: 66px;
   }
-  .blank textarea {
-    min-height: 60px;
+  .relay {
+    padding-inline: 4px;
+  }
+  .start .who-caption {
+    gap: 4px;
+    font-size: 11px;
+  }
+}
+@media (max-height: 555px) {
+  .mast {
+    min-height: 49px;
+  }
+  .mast .lockup {
+    width: 106px;
+  }
+  .column {
+    padding: 9px 0 24px;
+  }
+  .dock {
+    padding: 5px 0 max(8px, env(safe-area-inset-bottom));
+  }
+  .typing {
+    padding-block: 5px;
+  }
+  .options {
+    max-height: 43dvh;
+  }
+  .start {
+    padding-bottom: 30px;
+  }
+  .start h1 {
+    margin-bottom: 9px;
+    font-size: 23px;
+  }
+  .starter textarea {
+    min-height: 36px;
+  }
+  .history-list {
+    max-height: 42vh;
+  }
+  .dialog-bar {
+    padding-block: 7px;
+  }
+  .dock:has(.who-caption) {
+    padding-bottom: max(29px, env(safe-area-inset-bottom));
+  }
+  .dock .who-caption {
+    top: calc(100% + 4px);
+  }
+  .starter .typing {
+    gap: 6px;
+    padding-block: 9px;
+  }
+  dialog {
+    max-height: calc(100dvh - 20px);
+  }
+  .progress-note {
+    padding-bottom: 5px;
+  }
+  .action-menu button {
+    min-height: 33px;
+    padding-block: 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  #root *,
+  #root *:before,
+  #root *:after {
+    transition-duration: 0s;
     animation: none;
-    transition: none;
     scroll-behavior: auto;
+  }
+}
+
+@media (max-width: 959px) {
+  .discussion .mast {
+    padding-inline: 14px;
+  }
+  .mast > button.switch-room {
+    padding-inline: 6px;
+  }
+  .mast .tool,
+  .view-switch button {
+    min-height: 36px;
+  }
+  .summary-heading h1 {
+    font-size: 22px;
+  }
+  .summary-page {
+    padding-top: 24px;
+  }
+}
+@media (max-width: 540px) {
+  .mast:has(.view-switch) .room-title {
+    display: none;
+  }
+  .view-switch {
+    margin-inline: auto;
+  }
+  .view-switch button {
+    padding-inline: 11px;
+    font-size: 13px;
+  }
+  .mast .view-switch .ic,
+  .mast .highlight-switch span {
+    display: none;
+  }
+  .discussion .mast:has(.view-switch) {
+    gap: 4px;
+    padding-inline: 10px;
+  }
+  .discussion .mast > :is(.highlight-switch, .strength-trigger) {
+    padding: 0;
+    width: 34px;
+  }
+  .points {
+    padding: 14px;
+    border-left-width: 2px;
+  }
+  .summary-author {
+    gap: 6px;
+  }
+  .summary-author button {
+    padding-inline: 2px;
   }
 }

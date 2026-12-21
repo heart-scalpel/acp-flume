@@ -14,6 +14,7 @@
 !web/vite.config.ts
 !web/tsconfig.json
 !web/public/*.svg
+!web/public/Lobe-icons-LICENSE.txt
 !web/src/**/*.css
 !web/src/*.tsx
 !web/src/*.ts

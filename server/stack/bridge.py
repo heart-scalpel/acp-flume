@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from server.desk.models import Problem
-from server.desk.ports import Recorder
+from server.desk.ports import ModelReporter, Recorder
 
 from . import SOCKET
 from . import protocol as wire
@@ -28,9 +28,11 @@ def lost() -> Problem:
 
 @dataclass
 class _Pending:
+    action: wire.Operation
     future: asyncio.Future[wire.Output]
     preview: Callable[[str], None] | None
     record: Recorder | None
+    report: ModelReporter | None
 
     def receive(self, reply: wire.Reply) -> None:
         body = reply.body
@@ -42,6 +44,9 @@ class _Pending:
             self.future.set_result(body.value)
         elif isinstance(body, wire.Chunk) and self.preview:
             self.preview(body.text)
+        elif isinstance(body, wire.Configured) and isinstance(self.action, wire.Review | wire.Discuss):
+            if self.report:
+                self.report(body.actual)
         elif isinstance(body, wire.Recorded) and self.record:
             self.record(body.thread, body.status)
         else:
@@ -121,6 +126,7 @@ class Bridge:
         *,
         preview: Callable[[str], None] | None = None,
         record: Recorder | None = None,
+        report: ModelReporter | None = None,
     ) -> T:
         if not self.ready.is_set():
             try:
@@ -135,7 +141,7 @@ class Bridge:
             raise Problem(429, "bridge_busy", "本机请求过多，请稍后重试。")
         call = wire.Call(action=action)
         future: asyncio.Future[wire.Output] = asyncio.get_running_loop().create_future()
-        self.pending[call.id] = _Pending(future, preview, record)
+        self.pending[call.id] = _Pending(action, future, preview, record, report)
         try:
             async with asyncio.timeout(660):
                 writer.write(wire.encode(call))

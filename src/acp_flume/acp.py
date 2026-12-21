@@ -36,7 +36,7 @@ _SELECTORS = {"model": ("model",), "reasoning_effort": ("thought_level", "reason
 type AgentName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
 type _EnvKey = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")]
 type _Argument = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
-type _Selection = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
+type Selection = Annotated[str, StringConstraints(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
 type _Options = Sequence[rpc.SessionConfigOptionSelect | rpc.SessionConfigOptionBoolean]
 type _Mode = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^\S+$")]
 
@@ -87,8 +87,8 @@ class ACPAgent(BaseModel):
     env: dict[_EnvKey, SecretStr] = Field(default_factory=dict, repr=False)
     session_mode: _Mode | None = None
     isolated: IsolatedSession | None = None
-    model: _Selection | None = None
-    reasoning_effort: _Selection | None = None
+    model: Selection | None = None
+    reasoning_effort: Selection | None = None
     timeout_seconds: float = Field(default=30, gt=0)
 
     def without_project(self) -> "ACPAgent":
@@ -117,9 +117,9 @@ class ACPSelector(BaseModel):
     """A single live selector. Keys in options are the values accepted by the agent."""
 
     model_config = ConfigDict(strict=True, frozen=True, hide_input_in_errors=True)
-    id: _Selection
+    id: Selection
     current: str
-    options: dict[_Selection, str]
+    options: dict[Selection, str]
 
 
 def _selector(options: _Options, key: str) -> ACPSelector | None:
@@ -141,8 +141,11 @@ def _selector(options: _Options, key: str) -> ACPSelector | None:
     return ACPSelector(id=option.id, current=option.current_value, options=choices)
 
 
-async def _configure(conn: Connection, session: rpc.NewSessionResponse, spec: ACPAgent) -> _Options:
-    options: _Options = session.config_options or []
+def _selectors(options: _Options) -> dict[str, ACPSelector]:
+    return {key: choice for key in _SELECTORS if (choice := _selector(options, key))}
+
+
+async def _configure(conn: Connection, session_id: str, options: _Options, spec: ACPAgent) -> _Options:
     expected: dict[str, str] = {}
     # The model can replace the effort selector. Use each complete response as the next snapshot.
     for key, value in (("mode", spec.session_mode), ("model", spec.model), ("reasoning_effort", spec.reasoning_effort)):
@@ -157,9 +160,7 @@ async def _configure(conn: Connection, session: rpc.NewSessionResponse, spec: AC
         if config_id in expected:
             raise ToolException("Conflicting ACP session option IDs")
         expected[config_id] = value
-        change = rpc.SetSessionConfigOptionSelectRequest(
-            config_id=config_id, session_id=session.session_id, value=value
-        )
+        change = rpc.SetSessionConfigOptionSelectRequest(config_id=config_id, session_id=session_id, value=value)
         result = await request_model(
             conn, AGENT_METHODS["session_set_config_option"], change, rpc.SetSessionConfigOptionResponse
         )
@@ -173,6 +174,7 @@ async def _configure(conn: Connection, session: rpc.NewSessionResponse, spec: AC
 class _Client:
     def __init__(self, limit: int) -> None:
         self.session_id: str | None = None
+        self.options: _Options = []
         self.chunks: list[str] = []
         self.size = 0
         self.limit = limit
@@ -206,6 +208,8 @@ class _Client:
         update = notice.update
         if notice.session_id != self.session_id:
             return None
+        if isinstance(update, rpc.ConfigOptionUpdate):
+            self.options = update.config_options
         if self.interaction and isinstance(update, rpc.ToolCallStart | rpc.ToolCallProgress):
             self.interaction.tool(update)
         if not isinstance(update, rpc.AgentMessageChunk):
@@ -228,9 +232,9 @@ class _Client:
         session = await request_model(conn, AGENT_METHODS["session_new"], new, rpc.NewSessionResponse)
         if not session.session_id.strip():
             raise ToolException("Missing ACP session ID")
-        options = await _configure(conn, session, spec)
+        self.options = await _configure(conn, session.session_id, session.config_options or [], spec)
         self.session_id = session.session_id
-        return options
+        return self.options
 
     async def prompt(
         self, conn: Connection, prompt: str, on_text: Callable[[str], None] | None, interaction: Interaction | None
@@ -326,6 +330,11 @@ class ACPConversation:
             None,
         )
 
+    @property
+    def selectors(self) -> dict[str, ACPSelector]:
+        """The latest options reported by this session, including configuration updates."""
+        return _selectors(self._client.options)
+
     async def prompt(
         self,
         prompt: str,
@@ -362,7 +371,33 @@ async def list_models(spec: ACPAgent, *, model: str | None = None) -> dict[str, 
     """Inspect a fresh session without prompting, even when the configured selections are stale."""
     probe = ACPAgent.model_validate({**spec.model_dump(), "model": model, "reasoning_effort": None})
     async with asyncio.timeout(spec.timeout_seconds), _session(probe, _Client(0)) as (_, options):
-        return {key: choice for key in _SELECTORS if (choice := _selector(options, key))}
+        return _selectors(options)
+
+
+async def probe_presets(
+    spec: ACPAgent, pairs: Sequence[tuple[str, str]]
+) -> tuple[dict[str, ACPSelector], list[dict[str, ACPSelector]]]:
+    """Validate candidate pairs in one disposable session, without sending a prompt."""
+    client = _Client(0)
+    spec = spec.without_project()
+    async with asyncio.timeout(spec.timeout_seconds), _session(spec, client) as (conn, options):
+        native = _selectors(options)
+        models = native.get("model")
+        confirmed: list[dict[str, ACPSelector]] = []
+        if not models or not client.session_id:
+            return native, confirmed
+        for model, effort in pairs:
+            if model not in models.options:
+                continue
+            candidate = spec.model_copy(update={"model": model, "reasoning_effort": effort})
+            try:
+                with _acp_errors():
+                    options = await _configure(conn, client.session_id, options, candidate)
+                    confirmed.append(_selectors(options))
+            except ToolException as exc:
+                # One unsupported pair must not hide the other confirmed options.
+                logger.info("ACP preset unavailable model=%s effort=%s error=%s", model, effort, exc)
+        return native, confirmed
 
 
 def build_invoke_acp_agent_tool(

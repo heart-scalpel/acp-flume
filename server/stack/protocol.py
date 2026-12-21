@@ -12,7 +12,10 @@ from server.desk.models import (
     Delivery,
     Exchange,
     Failure,
+    HarnessCatalog,
     Id,
+    ModelState,
+    Preset,
     ProjectTask,
     Thread,
     Threads,
@@ -28,13 +31,19 @@ type Question = Annotated[str, StringConstraints(min_length=1, max_length=16_000
 
 
 class Hello(Contract):
-    version: Literal[1]
+    version: Literal[2]
     service: Service
     config: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class InspectModels(Contract):
+    op: Literal["inspect_models"] = "inspect_models"
+    agent: AgentName
+
+
 class Review(Contract):
     task: ProjectTask | None = None
+    preset: Preset | None = None
     op: Literal["review"] = "review"
     agent: AgentName
     session: Id
@@ -44,6 +53,7 @@ class Review(Contract):
 
 class Discuss(Contract):
     task: ProjectTask | None = None
+    preset: Preset | None = None
     op: Literal["discuss"] = "discuss"
     agent: AgentName
     text: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, pattern=r"\S", repr=False)
@@ -149,7 +159,8 @@ class Cancel(Contract):
 
 
 type Operation = (
-    Review
+    InspectModels
+    | Review
     | Discuss
     | Direct
     | Search
@@ -175,7 +186,7 @@ class Call(Contract):
     action: Operation = Field(discriminator="op")
 
 
-type Output = Thread | Threads | list[ChatTurn] | dict[str, str] | str | bool | None
+type Output = HarnessCatalog | Thread | Threads | list[ChatTurn] | dict[str, str] | str | bool | None
 
 
 class Done(Contract):
@@ -186,6 +197,11 @@ class Done(Contract):
 class Chunk(Contract):
     kind: Literal["chunk"] = "chunk"
     text: str = Field(max_length=128_000)
+
+
+class Configured(Contract):
+    kind: Literal["configured"] = "configured"
+    actual: ModelState
 
 
 class Recorded(Contract):
@@ -202,7 +218,7 @@ class Error(Contract):
 
 class Reply(Contract):
     id: Id
-    body: Done | Chunk | Recorded | Error = Field(discriminator="kind")
+    body: Done | Chunk | Configured | Recorded | Error = Field(discriminator="kind")
 
 
 def encode(message: Contract) -> bytes:
