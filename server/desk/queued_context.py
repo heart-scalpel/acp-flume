@@ -6,7 +6,7 @@ from .models import MAX_REFERENCE_BYTES, Bundle, Problem, Round, SyncState, Topi
 from .public_record import entries
 
 
-def _digest(prompt: str) -> str:
+def prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.strip().encode()).hexdigest()
 
 
@@ -29,12 +29,12 @@ def prepare_bundle(topic: Topic, prompt: str) -> tuple[Bundle | None, str]:
     ).rstrip("\n")
     if len(references.encode()) > MAX_REFERENCE_BYTES:
         raise Problem(413, "large_bundle", "公开原文太长，无法一次附上。请在桌面端释放聊天后重试静默写入。")
-    return Bundle(questions=questions, replies=replies, digest=_digest(prompt + references)), references
+    return Bundle(questions=questions, replies=replies, digest=prompt_digest(prompt + references)), references
 
 
 def confirm_bundle(rnd: Round, bundle: Bundle, prompt: str) -> bool:
     """A queue receipt alone proves nothing about the text that actually ran."""
-    matched = _digest(prompt) == bundle.digest
+    matched = prompt_digest(prompt) == bundle.digest
     state: SyncState = "attached" if matched else "unknown"
     questions = set(bundle.questions)
     replies = set(bundle.replies)

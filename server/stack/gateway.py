@@ -40,7 +40,7 @@ class RemoteAgent(DirectStream):
 
 
 def gateway(spec: PublicConfig) -> FastAPI:
-    bridge = Bridge(spec.hello("gateway"))
+    bridge = Bridge(spec.hello("gateway"), acp_timeout=spec.acp_timeout)
 
     @asynccontextmanager
     async def runtime(snapshot: ConfigSnapshot) -> AsyncIterator[RuntimeBundle]:

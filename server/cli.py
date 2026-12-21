@@ -9,9 +9,10 @@ from sluice import load_app_config
 from sluice.config.loader import AppConfigLoadError
 from sluice.core.config import get_settings
 
-from acp_flume.acp import list_models
+from acp_flume.acp import ACPFailure, list_models
 from server.config import Options
 from server.delegation import DirectAgent
+from server.desk.failures import acp_problem
 
 
 def main() -> None:
@@ -37,8 +38,8 @@ def main() -> None:
             print(json.dumps({key: item.model_dump() for key, item in choices.items()}, ensure_ascii=False, indent=2))
         else:
             print(asyncio.run(DirectAgent(options, args.agent).invoke(args.prompt)))
-    except TimeoutError:
-        parser.error("ACP agent timed out")
+    except (TimeoutError, ACPFailure) as exc:
+        parser.error(acp_problem(exc).failure.message)
     except (AppConfigLoadError, ToolException, ValueError) as exc:
         parser.error(str(exc))
 

@@ -7,15 +7,18 @@ import os
 import shutil
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from acp_flume.activity import prevent_idle_sleep
+
 from .models import DEFAULT_PORT, ChatTurn, Delivery, Exchange, Id, Problem, ProjectTask, Thread, Threads, session_url
 from .ports import Recorder
 from .projects import NativeRun, Projects
+from .queued_context import prompt_digest
 
 logger = logging.getLogger(__name__)
 
@@ -176,10 +179,29 @@ class Rpc:
         self.thread: str | None = None
         self.turn: str | None = None
         self.approvals: set[asyncio.Task[None]] = set()
+        self._submitted: tuple[str, str, str] | None = None
+        self._awake: AsyncExitStack | None = None
+
+    async def _release(self) -> None:
+        self._submitted = None
+        if self._awake:
+            stack, self._awake = self._awake, None
+            await stack.aclose()
+
+    async def _observe(self, thread: str, turn: ChatTurn) -> None:
+        # A queue receipt, a desktop user's other turn and a history read alone are not active work.
+        if not self._submitted or self._submitted[:2] != (thread, turn.client_id):
+            return
+        if turn.status != "running" or prompt_digest(turn.question) != self._submitted[2]:
+            await self._release()
+        elif self._awake is None:
+            self._awake = AsyncExitStack()
+            await self._awake.enter_async_context(prevent_idle_sleep())
 
     async def close(self) -> None:
         for task in self.approvals:
             task.cancel()
+        await self._release()
         await asyncio.gather(*self.approvals, return_exceptions=True)
 
     async def _approve(self, message: _Envelope, run: NativeRun) -> None:
@@ -344,6 +366,7 @@ class Rpc:
         ).queuedSubmission
         if receipt.clientUserMessageId != key:
             raise ConnectionError("Codex queue acknowledgement mismatch")
+        self._submitted = (thread_id, key, prompt_digest(text + references))
         return receipt.id
 
     async def queued(self, thread_id: str) -> dict[str, str]:
@@ -381,6 +404,7 @@ class Rpc:
                 if turn.id == after:
                     return latest[::-1]
                 public = turn.public()
+                await self._observe(thread_id, public)
                 if self.project and self.thread == thread_id and public.client_id == self.project.task.id:
                     self.turn = turn.id
                 latest.append(public)
@@ -390,7 +414,7 @@ class Rpc:
 
     async def finish(self, thread_id: str, turn_id: str) -> None:
         # A freshly created thread owns its first turn. Keep stdio alive until Codex finishes it.
-        async with asyncio.timeout(300):
+        async with prevent_idle_sleep(), asyncio.timeout(300):
             while True:
                 event = await self.read()
                 if event.method != "turn/completed":

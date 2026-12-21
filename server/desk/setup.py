@@ -10,8 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 _METHODS = ("InjectItems", "QueueAdd", "QueueDelete", "QueueList", "QueueStart", "TurnsList")
-# Upgrade only the exact previous quickstart template. Hand-edited modes are intentional.
-_PREVIOUS_TEMPLATE = "39cd1539e31d69938546c173bc66afd4d2ab09e79718672b91c2d023e634c1eb"
+# Upgrade only unmodified quickstart templates. Preserve every local override.
+_PREVIOUS_TEMPLATES = {
+    "39cd1539e31d69938546c173bc66afd4d2ab09e79718672b91c2d023e634c1eb",
+    "40b62fb3cd9d03dd17790b70319b9661919d90d6df45d17943e5cf771635d1c1",
+}
 
 
 def _supports_discussions(executable: str) -> bool:
@@ -52,7 +55,7 @@ def configure(root: Path) -> None:
     config = root / "config.yaml"
     template = (root / "examples/cli.yaml").read_bytes()
     existing = config.read_bytes() if config.exists() else None
-    generated = existing is not None and hashlib.sha256(existing).hexdigest() == _PREVIOUS_TEMPLATE
+    generated = existing is not None and hashlib.sha256(existing).hexdigest() in _PREVIOUS_TEMPLATES
     if config.is_symlink() or (
         not generated and existing not in (None, template, (root / "config.example.yaml").read_bytes())
     ):

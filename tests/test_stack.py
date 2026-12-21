@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr, TypeAdapter, ValidationError
 
+from server.config import Options
 from server.desk.models import Agent, Ask, ModelState, Problem, Return, Threads, uid
 from server.desk.service import Desk
 from server.desk.store import Store
@@ -37,9 +38,11 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @asynccontextmanager
-async def linked(local: Path, service: wire.Service = "desk", spec: PublicConfig = SPEC) -> AsyncIterator[Bridge]:
-    worker = Worker(peers(), spec, local_codex(local), local, service)
-    bridge = Bridge(spec.hello(service))
+async def linked(
+    local: Path, service: wire.Service = "desk", spec: PublicConfig = SPEC, options: Options | None = None
+) -> AsyncIterator[Bridge]:
+    worker = Worker(options or peers(), spec, local_codex(local), local, service)
+    bridge = Bridge(spec.hello(service), acp_timeout=spec.acp_timeout)
     async with asyncio.timeout(10), bridge.listen("sock"):
         reader, writer = await asyncio.open_unix_connection("sock")
         task = asyncio.create_task(worker.serve(reader, writer))
@@ -50,6 +53,23 @@ async def linked(local: Path, service: wire.Service = "desk", spec: PublicConfig
             writer.close()
             await writer.wait_closed()
             await task
+
+
+async def test_timeout_across_bridge_preserves_failure_and_does_not_replay(local: Path) -> None:
+    opts = peers()
+    opts.acp_agents["claude"] = opts.acp_agents["claude"].model_copy(update={"timeout_seconds": 1.0})
+    async with linked(local, options=opts) as bridge:
+        pool = RemoteReviewers(bridge)
+        stream: list[str] = []
+        with pytest.raises(Problem) as failure:
+            await pool.discuss("claude", "sleep", stream.append)
+        assert failure.value.status == 504 and failure.value.failure.code == "acp_idle_timeout"
+        assert "登录" not in str(failure.value) and stream == ["working"]
+        assert bridge.ready.is_set() and not bridge.pending
+        assert (await pool.discuss("claude", "progress-tool", stream.append)).startswith("progress-tool|")
+        with pytest.raises(Problem) as auth:
+            await pool.discuss("claude", "auth-required", stream.append)
+        assert auth.value.status == 401 and auth.value.failure.code == "acp_auth"
 
 
 def test_wire_rejects_commands_paths_and_extra_fields() -> None:

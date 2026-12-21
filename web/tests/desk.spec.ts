@@ -222,6 +222,25 @@ test("Cancellation removes preview text and failed turns are recoverable", async
   await expect(page.locator(".prose")).not.toContainText("partial")
 })
 
+test("Only an explicit authentication failure asks the user to check login", async ({ page }) => {
+  await single(page)
+  for (const [prompt, reason] of [
+    ["network-error", "网络连接失败"],
+    ["permission-cancel", "未获得操作权限"],
+    ["exit", "连接已中断"],
+    ["auth-required", "身份验证"],
+  ] as const) {
+    await ask(page, prompt)
+    const failure = page.locator(".interrupted").last()
+    await expect(failure).toContainText(reason)
+    if (prompt === "auth-required") await expect(failure).toContainText("登录")
+    else await expect(failure).not.toContainText("登录")
+    await expect(failure).not.toContainText("sensitive diagnostic")
+  }
+  await ask(page, "recover")
+  await expect(page.locator(".prose").last()).toContainText("recover")
+})
+
 test("Mobile composer, keyboard, history and dialogs fit small screens", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.emulateMedia({ reducedMotion: "reduce" })

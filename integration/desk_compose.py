@@ -51,10 +51,11 @@ def stack(tmp_path: Path, local_model: list[bytes]) -> Iterator[tuple[int, int, 
         json.dumps(
             {
                 "default_agent": "claude",
-                "agents": [{"name": "claude"}, {"name": "agy"}],
+                "agents": [{"name": "claude"}, {"name": "agy"}, {"name": "codex", "timeout_seconds": 35}],
                 "extensions": {
                     "acp_agents": {
                         "claude": peer,
+                        "codex": {**peer, "timeout_seconds": 1.1},
                         "agy": {
                             **peer,
                             "env": {"EXPLICIT": "$TEST_LITERAL", "TEST_HARNESS": "agy", "EFFORT_ID": "custom"},
@@ -148,6 +149,15 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         saved = (await gateway.get(row_url)).json()
         assert saved["status"] == "success" and saved["output"]["content"].startswith("gateway-ok|")
 
+        # Gateway direct calls skip the desk queue and renew inside the route's own time budget.
+        extended = await gateway.post(
+            "/api/runs/stream/codex",
+            json={"platform_input": {"query": "progress-tool"}, "business_input": {}},
+        )
+        assert extended.status_code == 200 and "event: agent.finished" in extended.text
+        record = (await gateway.get(extended.headers["content-location"])).json()
+        assert record["status"] == "success" and record["output"]["content"].startswith("progress-tool|")
+
         key = uid()
         turn = await web.post("turns", json={"id": key, "agent": "claude", "question": "sleep"})
         assert turn.status_code == 202
@@ -159,6 +169,20 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
                 assert preview.status == "running"
                 await asyncio.sleep(0.1)
         assert (await web.post(f"turns/{key}/cancel")).json()["status"] == "cancelled"
+
+        # The host, transport and HTTP work journal must preserve the same failure and request ID.
+        failed = {"id": uid(), "agent": "codex", "question": "sleep"}
+        assert (await web.post("turns", json=failed)).status_code == 202
+        expired = Exchange.model_validate_json((await web.get(f"turns/{failed['id']}?wait=true")).content)
+        assert expired.status == "failed" and expired.error and "进展超时" in expired.error
+        assert "登录" not in expired.error and not expired.answer
+        duplicate = Exchange.model_validate_json((await web.post("turns", json=failed)).content)
+        assert duplicate == expired
+        assert (await web.post("turns", json={**failed, "question": "new"})).status_code == 409
+        progress = {"id": uid(), "agent": "codex", "question": "progress-tool"}
+        assert (await web.post("turns", json=progress)).status_code == 202
+        finished = Exchange.model_validate_json((await web.get(f"turns/{progress['id']}?wait=true")).content)
+        assert finished.status == "completed" and finished.answer.startswith("progress-tool|")
 
         catalog = HarnessCatalog.model_validate_json((await web.get("harnesses/agy")).content)
         assert [p.level for p in catalog.choices] == ["fast", "balanced", "deep"]

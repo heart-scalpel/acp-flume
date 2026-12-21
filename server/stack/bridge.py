@@ -54,8 +54,9 @@ class _Pending:
 
 
 class Bridge:
-    def __init__(self, hello: wire.Hello) -> None:
+    def __init__(self, hello: wire.Hello, *, acp_timeout: float = 660) -> None:
         self.hello = hello
+        self.acp_timeout = acp_timeout
         self.writer: asyncio.StreamWriter | None = None
         self.pending: dict[str, _Pending] = {}
         self.ready = asyncio.Event()
@@ -142,8 +143,9 @@ class Bridge:
         call = wire.Call(action=action)
         future: asyncio.Future[wire.Output] = asyncio.get_running_loop().create_future()
         self.pending[call.id] = _Pending(action, future, preview, record, report)
+        task = isinstance(action, wire.Review | wire.Discuss | wire.Direct)
         try:
-            async with asyncio.timeout(660):
+            async with asyncio.timeout(self.acp_timeout if task else 660):
                 writer.write(wire.encode(call))
                 await writer.drain()
                 return adapter.validate_python(await future, strict=True)
@@ -151,7 +153,7 @@ class Bridge:
             if writer is self.writer:
                 writer.write(wire.encode(wire.Call(id=call.id, action=wire.Cancel())))
             if isinstance(exc, TimeoutError):
-                raise lost() from exc
+                raise Problem(504, "bridge_timeout", "等待本机响应超时，请核对原任务，未自动重发。") from exc
             raise
         except OSError as exc:
             raise lost() from exc

@@ -9,7 +9,8 @@ from weakref import WeakValueDictionary
 
 from langchain_core.tools import ToolException
 
-from acp_flume.acp import MAX_PROMPT_CHARS, ACPConversation, open_conversation
+from acp_flume.acp import MAX_PROMPT_CHARS, ACPConversation, ACPFailure, open_conversation
+from acp_flume.activity import ACPTimeout, working
 from server.config import Options
 
 from .levels import configure, confirm, inspect_levels, reported
@@ -72,18 +73,26 @@ class Conversations:
         await asyncio.gather(*self.closing)
 
     @asynccontextmanager
-    async def _slot(self, agent: str, task: ProjectTask | None) -> AsyncIterator[NativeRun | None]:
+    async def _slot(
+        self, agent: str, task: ProjectTask | None
+    ) -> AsyncIterator[tuple[NativeRun | None, Callable[[], None]]]:
         run = self.projects.take(task, agent) if task else None
-        timeout = min(self.options.acp_agents[agent].timeout_seconds, self.options.limits.tool_timeout)
+        maximum = self.options.limits.tool_timeout
+        window = self.options.acp_agents[agent].timeout_seconds
         # Only project launches can share a writable directory. Never reuse a
         # project process (or its remembered approvals) for an unscoped request.
-        async with asyncio.timeout(timeout), AsyncExitStack() as stack:
-            if run:
-                await stack.enter_async_context(self.locks.setdefault(run.task.project, asyncio.Lock()))
-                stack.callback(run.cancel_prompts)
-            await stack.enter_async_context(self.slots[agent])
-            await stack.enter_async_context(self.capacity)
-            yield run
+        async with AsyncExitStack() as stack:
+            try:
+                async with asyncio.timeout(min(window, maximum)):
+                    if run:
+                        await stack.enter_async_context(self.locks.setdefault(run.task.project, asyncio.Lock()))
+                        stack.callback(run.cancel_prompts)
+                    await stack.enter_async_context(self.slots[agent])
+                    await stack.enter_async_context(self.capacity)
+            except TimeoutError:
+                raise ACPTimeout("queue") from None
+            async with working(window, maximum=maximum) as progress:
+                yield run, progress
 
     async def inspect(self, agent: str) -> HarnessCatalog:
         return await inspect_levels(agent, self.options.acp_agents[agent])
@@ -99,6 +108,8 @@ class Conversations:
         async with AsyncExitStack() as stack:
             try:
                 conversation = await stack.enter_async_context(session)
+            except ACPFailure:
+                raise
             except ToolException as exc:
                 if not preset:
                     raise
@@ -114,6 +125,7 @@ class Conversations:
         report: ModelReporter | None,
         text: str,
         on_text: Callable[[str], None],
+        progress: Callable[[], None],
         *,
         limit: int = 16_000,
     ) -> str:
@@ -129,7 +141,14 @@ class Conversations:
         confirm(agent, active, preset)
         if active.model or active.reasoning_effort:
             publish(active)
-        answer = await conversation.prompt(text, on_text=on_text, max_input_chars=limit, interaction=run)
+        try:
+            answer = await conversation.prompt(
+                text, on_text=on_text, max_input_chars=limit, interaction=run, progress=progress
+            )
+        except ACPFailure as exc:
+            if exc.reason == "permission" and run and run.permission_problem:
+                raise run.permission_problem from exc
+            raise
         final = reported(agent, conversation.selectors)
         if final != active:
             publish(final)
@@ -147,10 +166,12 @@ class Conversations:
     ) -> str:
         # Independent agents share only the public record, never a private ACP session.
         async with (
-            self._slot(agent, task) as run,
+            self._slot(agent, task) as (run, progress),
             self._open(agent, run, preset) as conversation,
         ):
-            return await self._prompt(agent, conversation, run, preset, report, text, on_text, limit=MAX_PROMPT_CHARS)
+            return await self._prompt(
+                agent, conversation, run, preset, report, text, on_text, progress, limit=MAX_PROMPT_CHARS
+            )
 
     async def run(
         self,
@@ -165,7 +186,7 @@ class Conversations:
         report: ModelReporter | None = None,
     ) -> str:
         key = f"{agent}:{session}"
-        async with self._slot(agent, task) as run:
+        async with self._slot(agent, task) as (run, progress):
             # A different project or preset needs a fresh process. Never reconfigure
             # an in-flight conversation. Rebuild from successful exchanges only.
             project = (run.task.thread, run.task.project, run.toolchain) if run else None
@@ -185,7 +206,7 @@ class Conversations:
             elif live.expiry:
                 live.expiry.cancel()
             try:
-                answer = await self._prompt(agent, live.conversation, run, preset, report, question, on_text)
+                answer = await self._prompt(agent, live.conversation, run, preset, report, question, on_text, progress)
             except BaseException:
                 await live.stack.aclose()
                 raise

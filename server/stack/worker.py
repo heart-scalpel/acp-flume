@@ -11,7 +11,8 @@ from server.config import Options
 from server.delegation import DirectAgent
 from server.desk.codex import Codex, Rpc
 from server.desk.conversations import Conversations
-from server.desk.models import Failure, ModelState, Problem, Thread
+from server.desk.failures import acp_problem
+from server.desk.models import ModelState, Problem, Thread
 from server.desk.ports import Progress
 
 from . import protocol as wire
@@ -140,9 +141,18 @@ class Worker:
         except Problem as exc:
             emit(wire.Reply(id=call.id, body=wire.Error(status=exc.status, failure=exc.failure)))
         except Exception as exc:
-            logger.warning("Desktop request=%s op=%s failed=%s", call.id, call.action.op, type(exc).__name__)
-            failure = Failure(code="desktop_failed", message="本机调用未确认，请检查 CLI 登录、配置和操作记录。")
-            emit(wire.Reply(id=call.id, body=wire.Error(status=502, failure=failure)))
+            if isinstance(call.action, wire.Review | wire.Discuss | wire.Direct | wire.InspectModels):
+                problem = acp_problem(exc)
+            else:
+                problem = Problem(502, "desktop_failed", "本机调用未确认，请核对操作记录。")
+            logger.warning(
+                "Desktop request=%s op=%s failure=%s error=%s",
+                call.id,
+                call.action.op,
+                problem.failure.code,
+                type(exc).__name__,
+            )
+            emit(wire.Reply(id=call.id, body=wire.Error(status=problem.status, failure=problem.failure)))
         await writer.drain()
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

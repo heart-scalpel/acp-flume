@@ -141,6 +141,22 @@ async def test_project_cannot_be_selected_by_http_or_reused_in_another_directory
     assert answer.startswith("read-only/base/low|") and "flume-acp-" in answer
 
 
+@pytest.mark.parametrize(("case", "detail"), [("oversize", "完整展示"), ("expired", "授权已过期")])
+async def test_failed_approval_explains_interruption_without_exposing_operation(
+    directory: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, case: str, detail: str
+) -> None:
+    monkeypatch.setattr(projects, "_PERMISSION_SECONDS", 0)
+    task = await register(directory, "agy")
+    turn = await start(
+        client, f"permission-{case}", agent="agy", id=task.id, source_thread=ORIGIN, project=task.project
+    )
+    done = await result(client, turn)
+    assert done.status == "failed" and done.error and detail in done.error
+    assert "可能已有改动" in done.error and "登录" not in done.error and "private title" not in done.error
+    assert not (await asyncio.to_thread(control, DEFAULT_PORT, Inspect(thread=ORIGIN, request=task.id))).pending
+    assert not (directory / "proof").exists()
+
+
 async def test_launch_permissions_expire_and_cannot_be_replayed(
     directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

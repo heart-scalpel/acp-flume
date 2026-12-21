@@ -151,7 +151,7 @@ class RemoteDesktop:
 
 
 def create_app(spec: PublicConfig) -> FastAPI:
-    bridge = Bridge(spec.hello("desk"))
+    bridge = Bridge(spec.hello("desk"), acp_timeout=spec.acp_timeout)
 
     @asynccontextmanager
     async def open_desk() -> AsyncIterator[Desk]:

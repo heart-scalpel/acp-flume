@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from functools import partial
 from typing import TYPE_CHECKING
 
+from .failures import acp_problem, interruption
 from .models import (
     MAX_POINTS,
     POINTS_HEADING,
@@ -431,11 +432,11 @@ class Room:
             reply.sync = "skipped"
             raise
         except Exception as exc:
-            logger.warning("Topic=%s reply=%s agent=%s error=%s", key, reply.id, reply.agent, type(exc).__name__)
+            problem = acp_problem(exc)
+            logger.warning("Topic=%s reply=%s agent=%s failure=%s", key, reply.id, reply.agent, problem.failure.code)
             reply.status = "failed"
             reply.sync = "skipped"
-            detail = "等待超时，请重新提问。" if isinstance(exc, TimeoutError) else "未收到完整回复，请检查助手登录。"
-            reply.error = exc.failure.message if isinstance(exc, Problem) else post.request.interruption(detail)
+            reply.error = interruption(post.request, problem)
         finally:
             reply.updated_at = now()
             self.desk.partial.pop(reply.id, None)

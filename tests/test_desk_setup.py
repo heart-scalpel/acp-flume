@@ -82,7 +82,7 @@ def test_quickstart_upgrades_only_the_unmodified_previous_template(
 ) -> None:
     config = checkout / "config.yaml"
     config.write_bytes(b"previous")
-    monkeypatch.setattr(setup, "_PREVIOUS_TEMPLATE", hashlib.sha256(config.read_bytes()).hexdigest())
+    monkeypatch.setattr(setup, "_PREVIOUS_TEMPLATES", {hashlib.sha256(config.read_bytes()).hexdigest()})
     monkeypatch.setattr(setup, "_supports_discussions", lambda program: True)
     setup.configure(checkout)
     assert config.read_text() == "direct"

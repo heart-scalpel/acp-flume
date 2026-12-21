@@ -29,6 +29,8 @@ class PublicConfig(Contract):
     port: Port
     default: AgentName
     routes: list[Route] = Field(min_length=1)
+    # Allow queueing, execution and cancellation on the host before the transport gives up.
+    acp_timeout: float = Field(default=660, gt=0, allow_inf_nan=False)
 
     def hello(self, service: Service) -> Hello:
         digest = hashlib.sha256(self.model_dump_json().encode()).hexdigest()
@@ -44,6 +46,7 @@ class PublicConfig(Contract):
                 "config_version": 1,
                 "default_agent": self.default,
                 "agents": agents,
+                "runtime": {"max_timeout_seconds": max(300, max(r.timeout for r in self.routes))},
                 "database": {"postgres_url": "$FLUME_DATABASE_URL"},
                 "deployment": {"mode": "single_instance"},
                 "logging": {"level": "INFO"},
@@ -69,12 +72,17 @@ def local_config(port: int) -> tuple[Options, PublicConfig]:
                 Route(
                     agent=Agent.from_spec(item.name, spec),
                     route=item.effective_route,
-                    timeout=item.timeout_seconds or config.runtime.default_timeout_seconds,
+                    timeout=min(
+                        item.timeout_seconds or config.runtime.default_timeout_seconds,
+                        config.runtime.max_timeout_seconds,
+                    ),
                     concurrency=item.max_concurrency or 1,
                 )
             )
     enabled = {r.agent.name: opts.acp_agents[r.agent.name] for r in routes}
     if config.default_agent not in enabled:
         raise ValueError("请将 default_agent 指向启用的 ACP 助手。")
-    public = PublicConfig(port=port, default=config.default_agent, routes=routes)
+    maximum = opts.limits.tool_timeout
+    queue = min(maximum, max(spec.timeout_seconds for spec in enabled.values()))
+    public = PublicConfig(port=port, default=config.default_agent, routes=routes, acp_timeout=queue + maximum + 60)
     return opts.model_copy(update={"acp_agents": enabled}), public

@@ -102,6 +102,31 @@ def selectors(mode: str, model: str, effort: str, effort_id: str) -> list[dict[s
     return items
 
 
+def stream_progress(task: str) -> None:
+    for i in range(6):
+        if task == "progress-message":
+            update("part")
+        elif task == "progress-thought":
+            update("private progress", kind="agent_thought_chunk")
+        elif task == "progress-tool":
+            call = {"sessionUpdate": "tool_call", "toolCallId": str(i), "title": "work"}
+            send(method="session/update", params={"sessionId": "test", "update": call})
+        elif task in ("progress-noise", "progress-output"):
+            if task == "progress-noise":
+                update("   ")
+                update("another session", session="other")
+                send(method="quota/status_update", params={"details": "private account"})
+            text = "unchanged" if task == "progress-noise" else f"private progress {i}"
+            status = {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "same",
+                "status": "in_progress",
+                "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+            }
+            send(method="session/update", params={"sessionId": "test", "update": status})
+        time.sleep(0.25)
+
+
 def main() -> None:
     assert "FLUME_TEST_PRIVATE" not in os.environ
     assert sys.argv[1] == "literal argument"
@@ -171,6 +196,8 @@ def main() -> None:
             task = project_tool()
         send(method="auth/status_update", params={"state": "authenticated"})
         send(method="quota/status_update", params={"details": "private account"})
+        if task in ("progress-message", "progress-thought", "progress-tool", "progress-noise", "progress-output"):
+            stream_progress(task)
         if task == "live discussion":
             update("正在整理意见")
             time.sleep(2)
@@ -179,19 +206,38 @@ def main() -> None:
             time.sleep(60)
         if task == "exit":
             sys.exit(3)
-        if task == "rejected":
-            send(id=request["id"], error={"code": -32603, "message": "sensitive diagnostic"})
+        failures = {
+            "rejected": (-32603, {"details": "private account"}),
+            "auth-required": (-32000, {"details": "private account"}),
+            "network-error": (-32603, {"code": "ENETUNREACH"}),
+            "network-conflict": (-32000, {"code": "ECONNRESET"}),
+            "permission-conflict": (-32000, {"status": 403}),
+        }
+        if task in failures:
+            code, data = failures[task]
+            send(id=request["id"], error={"code": code, "message": "sensitive diagnostic", "data": data})
             return
+        call = {"toolCallId": "x"}
+        if task == "permission-oversize":
+            call["title"] = "private title" * 210
+        if task == "permission-expired":
+            call["title"] = "Run fixture-tool"
+        options = [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]
+        if task == "permanent":
+            options.append({"optionId": "always", "name": "Always", "kind": "allow_always"})
         send(
             id=100,
             method="session/request_permission",
             params={
                 "sessionId": "test",
-                "toolCall": {"toolCallId": "x"},
-                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+                "toolCall": call,
+                "options": options,
             },
         )
         assert json.loads(input())["result"]["outcome"] == {"outcome": "cancelled"}
+        if task in ("permission-cancel", "permission-oversize", "permission-expired"):
+            send(id=request["id"], result={"stopReason": "cancelled"})
+            return
         update("private reasoning", kind="agent_thought_chunk")
         update("another session", session="other")
         if task == "malformed":

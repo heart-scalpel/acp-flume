@@ -6,6 +6,7 @@ import re
 
 from acp_flume.acp import ACPAgent, ACPSelector, probe_presets
 
+from .failures import acp_problem
 from .models import HarnessCatalog, ModelState, Preset, Problem, Strength, uid
 
 logger = logging.getLogger(__name__)
@@ -77,5 +78,8 @@ async def inspect_levels(agent: str, spec: ACPAgent) -> HarnessCatalog:
     except Problem:
         raise
     except Exception as exc:
-        logger.warning("ACP catalog agent=%s failed=%s", agent, type(exc).__name__)
-        raise Problem(503, "probe_failed", "暂时无法读取模型与思考深度，请检查助手登录后重试。") from None
+        problem = acp_problem(exc)
+        logger.warning("ACP catalog agent=%s failure=%s", agent, problem.failure.code)
+        if problem.failure.code == "acp_failed":
+            raise Problem(503, "probe_failed", "暂时无法读取模型与思考深度，请核对配置后重试。") from None
+        raise problem from None

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from acp_flume import activity
 from server.desk import projects
 from server.desk.codex import Codex
 from server.desk.models import (
@@ -102,7 +104,7 @@ requires_openai_auth = false
             worker.join()
 
 
-async def test_codex_creates_thread_and_persists_queued_answer(local_model: list[bytes]) -> None:
+async def test_codex_creates_thread_and_persists_queued_answer(local_model: list[bytes], allow_reply: Event) -> None:
     codex = Codex(port=21728)
     turn = Exchange(
         session_id=str(uuid4()),
@@ -113,12 +115,23 @@ async def test_codex_creates_thread_and_persists_queued_answer(local_model: list
         answer="flume-answer",
     )
     receipts: list[tuple[str, str]] = []
+    sent = asyncio.Event()
 
     def record(thread: Thread, status: str) -> None:
         receipts.append((thread.id, status))
+        if status == "sent":
+            sent.set()
 
     async with asyncio.timeout(60):
-        await codex.deliver(turn, Delivery(id=str(uuid4()), target="new", status="sending"), record)
+        allow_reply.clear()
+        async with asyncio.TaskGroup() as group:
+            group.create_task(codex.deliver(turn, Delivery(id=str(uuid4()), target="new", status="sending"), record))
+            try:
+                await asyncio.wait_for(sent.wait(), timeout=15)
+                assert activity._sleep.users == int(sys.platform == "darwin")
+            finally:
+                allow_reply.set()
+        assert not activity._sleep.users
         thread_id = receipts[0][0]
         assert receipts == [(thread_id, "sending"), (thread_id, "sent")]
         async with codex.connect() as rpc:
@@ -386,6 +399,7 @@ async def test_revision_interrupts_only_the_superseded_synthesis(
         allow_reply.clear()
         initial = await discussion(client, "first-version")
         running = await wait_topic(client, initial, lambda t: bool(local_model) and t.info.state == "running")
+        assert activity._sleep.users == int(sys.platform == "darwin")
         revision = {"to": "all", "id": uid(), "question": "new-version", "epoch": 1}
         assert (await client.post(f"topics/{initial.info.id}/posts", json=revision)).status_code == 202
         stopped = await wait_topic(
@@ -398,6 +412,7 @@ async def test_revision_interrupts_only_the_superseded_synthesis(
         assert running.info.thread == done.info.thread
         assert [turn.status for turn in done.dialogue] == ["interrupted", "completed"]
         assert done.dialogue[-1].client_id == done.rounds[1].summary.id
+        assert not activity._sleep.users
 
 
 async def test_restart_recovers_pending_receipt_before_any_web_view(local_model: list[bytes], tmp_path: Path) -> None:

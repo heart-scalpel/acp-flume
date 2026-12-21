@@ -1,6 +1,5 @@
 """Delegate once, either to a fixed ACP agent or through a routing model."""
 
-import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Awaitable, Callable
 
@@ -48,15 +47,15 @@ class DirectAgent(DirectStream):
         if not options.limits.max_tool_calls:
             raise ToolException("ACP delegation requires a tool call")
         self.name = name
-        self.timeout = options.limits.tool_timeout
         self.tool = build_invoke_acp_agent_tool(
-            {name: options.acp_agents[name]}, max_chars=options.limits.max_tool_chars
+            {name: options.acp_agents[name]},
+            max_chars=options.limits.max_tool_chars,
+            max_seconds=options.limits.tool_timeout,
         )
         self.tool_name = self.tool.name
 
     async def invoke(self, prompt: str) -> str:
-        async with asyncio.timeout(self.timeout):
-            result = await self.tool.ainvoke({"agent": self.name, "prompt": prompt})
+        result = await self.tool.ainvoke({"agent": self.name, "prompt": prompt})
         if not isinstance(result, str):
             raise ToolException("Expected a text reply")
         return result

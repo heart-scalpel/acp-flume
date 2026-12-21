@@ -133,6 +133,7 @@ class NativeRun:
     toolchain: Toolchain
     mode: str | None = None
     actual: ModelState | None = None
+    permission_problem: Problem | None = None
     pending: dict[str, _Pending] = field(default_factory=dict)
     tools: dict[str, str] = field(default_factory=dict)
 
@@ -149,6 +150,9 @@ class NativeRun:
 
     async def confirm(self, action: str, details: str) -> bool:
         if not action.strip() or len(action) > 2048 or len(details.encode()) > 16_384 or len(self.pending) >= 8:
+            self.permission_problem = Problem(
+                403, "acp_permission_unavailable", "无法完整展示授权请求，已拒绝该操作。请将操作拆分后再试。"
+            )
             logger.warning("Cannot present native approval safely request=%s", self.task.id)
             return False
         notice = Permission(
@@ -165,14 +169,18 @@ class NativeRun:
         self.pending[notice.id] = _Pending(notice, answer)
         try:
             async with asyncio.timeout(_PERMISSION_SECONDS):
-                return await answer
+                decision = await answer
+                self.permission_problem = None
+                return decision
         except TimeoutError:
+            self.permission_problem = Problem(403, "acp_permission_expired", "本次授权已过期，未批准该操作。")
             logger.info("Native approval expired request=%s", self.task.id)
             return False
         finally:
             self.pending.pop(notice.id, None)
 
     async def permission(self, request: rpc.RequestPermissionRequest) -> rpc.RequestPermissionResponse:
+        self.permission_problem = None
         call = request.tool_call
         allow = [o for o in request.options if o.kind == "allow_once"]
         deny = [o for o in request.options if o.kind == "reject_once"]

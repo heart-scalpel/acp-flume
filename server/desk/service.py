@@ -11,6 +11,7 @@ from server.config import Options
 from .codex import Codex
 from .conversations import Conversations, prompt
 from .discussion import Discussions
+from .failures import acp_problem, interruption
 from .models import (
     Agent,
     Ask,
@@ -198,13 +199,9 @@ class Desk:
             self.save(turn.model_copy(update={"status": "cancelled"}))
             raise
         except Exception as exc:
-            logger.warning("ACP turn=%s agent=%s failed=%s", key, turn.request.agent, type(exc).__name__)
-            detail = (
-                "等待助手超时，请稍后重试。"
-                if isinstance(exc, TimeoutError)
-                else "未收到完整回复，请检查助手登录和配置。"
-            )
-            detail = exc.failure.message if isinstance(exc, Problem) else turn.request.interruption(detail)
+            problem = acp_problem(exc)
+            logger.warning("ACP turn=%s agent=%s failure=%s", key, turn.request.agent, problem.failure.code)
+            detail = interruption(turn.request, problem)
             self.save(turn.model_copy(update={"status": "failed", "error": detail}))
         else:
             completed = turn.model_copy(update={"status": "completed", "answer": answer})

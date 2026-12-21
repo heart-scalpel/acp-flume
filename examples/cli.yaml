@@ -8,7 +8,8 @@ config_version: 1
 extensions:
   limits:
     max_tool_calls: 1
-    tool_timeout: 615
+    # 一次执行最多 30 分钟。下方各 ACP 助手连续 10 分钟没有有效进展则提前停止。
+    tool_timeout: 1800
   acp_agents:
     codex:
       command: ./.local/acp/node_modules/.bin/codex-acp
@@ -41,17 +42,20 @@ extensions:
       reasoning_effort: null
       timeout_seconds: 600
 
+# 网关为准备和清理额外预留 30 秒。
+runtime:
+  max_timeout_seconds: 1830
 default_agent: codex
 agents:
   - name: codex
     max_concurrency: 1
-    timeout_seconds: 630
+    timeout_seconds: 1830
   - name: claude
     max_concurrency: 1
-    timeout_seconds: 630
+    timeout_seconds: 1830
   - name: agy
     max_concurrency: 1
-    timeout_seconds: 630
+    timeout_seconds: 1830
 database:
   postgres_url: $FLUME_DATABASE_URL
 deployment:

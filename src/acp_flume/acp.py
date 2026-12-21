@@ -5,10 +5,10 @@ import logging
 import os
 import shutil
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 from acp import AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, RequestError, text_block
 from acp import schema as rpc
@@ -27,6 +27,8 @@ from pydantic import (
     WithJsonSchema,
     field_validator,
 )
+
+from .activity import ACPTimeout, working
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE = 128_000
@@ -171,6 +173,28 @@ async def _configure(conn: Connection, session_id: str, options: _Options, spec:
     return options
 
 
+class ACPFailure(ToolException):
+    """Only explicit protocol evidence can identify an authentication or network failure."""
+
+    def __init__(self, reason: Literal["auth", "network", "permission", "disconnected", "incomplete"]) -> None:
+        self.reason = reason
+        super().__init__("Incomplete ACP response" if reason == "incomplete" else f"ACP failure ({reason})")
+
+
+def _request_failure(exc: RequestError, code: int | None) -> ToolException:
+    data = exc.data if isinstance(exc.data, dict) else {}
+    status = data.get("status")
+    token = data.get("code")
+    # ACP reserves -32000 for authentication. Some adapters also wrap more specific errors in it.
+    if code == 403 or status in (403, "PERMISSION_DENIED") or token in (403, "PERMISSION_DENIED"):
+        return ACPFailure("permission")
+    if token in ("ECONNRESET", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENOTFOUND", "EAI_AGAIN"):
+        return ACPFailure("network")
+    if code in (-32000, 401) or status in (401, "UNAUTHENTICATED") or token in (401, "UNAUTHENTICATED"):
+        return ACPFailure("auth")
+    return ToolException("ACP request failed")
+
+
 class _Client:
     def __init__(self, limit: int) -> None:
         self.session_id: str | None = None
@@ -181,19 +205,39 @@ class _Client:
         self.invalid = False
         self.on_text: Callable[[str], None] | None = None
         self.interaction: Interaction | None = None
+        self.progress: Callable[[], None] | None = None
+        self.tool_states: dict[str, tuple[str | None, int | None]] = {}
+        self.denied = False
 
     async def handle(self, method: str, params: object, is_notification: bool) -> rpc.RequestPermissionResponse | None:
         if not is_notification:
             if method == CLIENT_METHODS["session_request_permission"]:
-                if self.interaction and self.session_id:
-                    try:
-                        request = rpc.RequestPermissionRequest.model_validate(params, strict=True)
-                    except ValidationError:
-                        self.invalid = True
-                    else:
-                        if request.session_id == self.session_id:
-                            return await self.interaction.permission(request)
-                return rpc.RequestPermissionResponse(outcome=rpc.DeniedOutcome(outcome="cancelled"))
+                denied = rpc.RequestPermissionResponse(outcome=rpc.DeniedOutcome(outcome="cancelled"))
+                progress = self.progress
+                if not progress:
+                    return denied
+                try:
+                    request = rpc.RequestPermissionRequest.model_validate(params, strict=True)
+                except ValidationError:
+                    self.invalid = True
+                    return denied
+                if request.session_id != self.session_id:
+                    return denied
+                response = denied
+                if self.interaction:
+                    progress()
+                    response = await self.interaction.permission(request)
+                    if self.progress is not progress:
+                        return denied
+                    progress()
+                outcome = response.outcome
+                self.denied = True
+                if isinstance(outcome, rpc.AllowedOutcome):
+                    kinds = [option.kind for option in request.options if option.option_id == outcome.option_id]
+                    if kinds not in (["allow_once"], ["reject_once"]):
+                        return denied
+                    self.denied = kinds == ["reject_once"]
+                return response
             raise RequestError.method_not_found("Unsupported ACP client capability")
 
         # Adapters also push account and quota updates. Only session messages belong to the tool result.
@@ -210,12 +254,32 @@ class _Client:
             return None
         if isinstance(update, rpc.ConfigOptionUpdate):
             self.options = update.config_options
-        if self.interaction and isinstance(update, rpc.ToolCallStart | rpc.ToolCallProgress):
-            self.interaction.tool(update)
-        if not isinstance(update, rpc.AgentMessageChunk):
+        if not self.progress:
+            return None
+        if isinstance(update, rpc.ToolCallStart | rpc.ToolCallProgress):
+            if self.interaction:
+                self.interaction.tool(update)
+            key = update.tool_call_id
+            if not key.strip() or (key not in self.tool_states and len(self.tool_states) >= 1024):
+                return None
+            # ACP replaces the content snapshot. Replaying the same output must not extend a task.
+            previous = self.tool_states.get(key, (None, None))
+            snapshot = previous[1]
+            if update.content:
+                snapshot = hash(tuple(item.model_dump_json() for item in update.content))
+            state = (update.status or previous[0], snapshot)
+            if state != previous or (isinstance(update, rpc.ToolCallStart) and key not in self.tool_states):
+                self.tool_states[key] = state
+                self.progress()
+            return None
+        if not isinstance(update, rpc.AgentMessageChunk | rpc.AgentThoughtChunk):
             return None
         if isinstance(update.content, rpc.TextContentBlock):
             text = update.content.text
+            if text.strip():
+                self.progress()
+            if isinstance(update, rpc.AgentThoughtChunk):
+                return None
             self.size += len(text)
             if text and self.size <= self.limit:
                 self.chunks.append(text)
@@ -237,7 +301,12 @@ class _Client:
         return self.options
 
     async def prompt(
-        self, conn: Connection, prompt: str, on_text: Callable[[str], None] | None, interaction: Interaction | None
+        self,
+        conn: Connection,
+        prompt: str,
+        on_text: Callable[[str], None] | None,
+        interaction: Interaction | None,
+        progress: Callable[[], None],
     ) -> str:
         if self.session_id is None:
             raise ToolException("Missing ACP session ID")
@@ -246,8 +315,12 @@ class _Client:
         self.invalid = False
         self.on_text = on_text
         self.interaction = interaction
+        self.progress = progress
+        self.denied = False
+        self.tool_states.clear()
         task = rpc.PromptRequest(session_id=self.session_id, prompt=[text_block(prompt)])
         try:
+            progress()
             response = await request_model(conn, AGENT_METHODS["session_prompt"], task, rpc.PromptResponse)
         except asyncio.CancelledError:
             try:
@@ -259,9 +332,12 @@ class _Client:
         finally:
             self.on_text = None
             self.interaction = None
+            self.progress = None
+        if response.stop_reason == "cancelled" and self.denied:
+            raise ACPFailure("permission")
         result = "".join(self.chunks)
         if self.invalid or response.stop_reason != "end_turn" or not result.strip() or self.size > self.limit:
-            raise ToolException("Incomplete ACP response")
+            raise ACPFailure("incomplete")
         return result
 
 
@@ -274,7 +350,9 @@ def _acp_errors() -> Iterator[None]:
     except RequestError as exc:
         code = exc.code if type(exc.code) is int else None
         logger.warning("ACP request failed code=%s", code)
-        raise ToolException("ACP request failed") from None
+        raise _request_failure(exc, code) from None
+    except ConnectionError:
+        raise ACPFailure("disconnected") from None
     except Exception as exc:
         # Agent errors and stderr may contain task data, environment values or credentials.
         logger.warning("ACP invocation failed error=%s", type(exc).__name__)
@@ -307,9 +385,12 @@ async def _session(
                 limit=1_048_576,
                 shutdown_timeout=0.5,
             )
-            async with asyncio.timeout(spec.timeout_seconds):
-                conn, _ = await stack.enter_async_context(transport)
-                options = await client.start(conn, cwd, spec)
+            try:
+                async with asyncio.timeout(spec.timeout_seconds):
+                    conn, _ = await stack.enter_async_context(transport)
+                    options = await client.start(conn, cwd, spec)
+            except TimeoutError:
+                raise ACPTimeout("startup") from None
         yield conn, options
 
 
@@ -342,6 +423,7 @@ class ACPConversation:
         on_text: Callable[[str], None] | None = None,
         max_input_chars: int = 16_000,
         interaction: Interaction | None = None,
+        progress: Callable[[], None] | None = None,
     ) -> str:
         if not self._ready:
             raise ToolException("ACP session is busy or interrupted")
@@ -349,8 +431,8 @@ class ACPConversation:
             raise ValueError("Invalid ACP prompt length")
         self._ready = False
         with _acp_errors():
-            async with asyncio.timeout(self._timeout):
-                answer = await self._client.prompt(self._conn, prompt, on_text, interaction)
+            async with nullcontext(progress) if progress is not None else working(self._timeout) as advance:
+                answer = await self._client.prompt(self._conn, prompt, on_text, interaction, advance)
         self._ready = True
         return answer
 
@@ -394,6 +476,8 @@ async def probe_presets(
                 with _acp_errors():
                     options = await _configure(conn, client.session_id, options, candidate)
                     confirmed.append(_selectors(options))
+            except ACPFailure:
+                raise
             except ToolException as exc:
                 # One unsupported pair must not hide the other confirmed options.
                 logger.info("ACP preset unavailable model=%s effort=%s error=%s", model, effort, exc)
@@ -401,12 +485,18 @@ async def probe_presets(
 
 
 def build_invoke_acp_agent_tool(
-    agents: Mapping[str, ACPAgent], *, return_direct: bool = False, max_chars: int = _MAX_RESPONSE
+    agents: Mapping[str, ACPAgent],
+    *,
+    return_direct: bool = False,
+    max_chars: int = _MAX_RESPONSE,
+    max_seconds: float | None = None,
 ) -> BaseTool:
     """Expose a fixed set of trusted ACP executables as one asynchronous LangChain tool."""
     registry = TypeAdapter(dict[AgentName, ACPAgent]).validate_python(dict(agents), strict=True)
     if not registry:
         raise ValueError("Configure at least one ACP agent")
+    if max_seconds is not None:
+        TypeAdapter(Annotated[float, Field(gt=0, allow_inf_nan=False)]).validate_python(max_seconds, strict=True)
     if max_chars < 1:
         raise ValueError("Expected a positive ACP response limit")
     choices = "\n".join(f"- {name}: {spec.description}" for name, spec in registry.items())
@@ -427,8 +517,11 @@ def build_invoke_acp_agent_tool(
             raise ToolException("Unknown ACP agent")
         logger.info("Invoking ACP agent=%s", agent)
         try:
-            async with asyncio.timeout(spec.timeout_seconds), open_conversation(spec, max_chars=max_chars) as session:
-                return await session.prompt(prompt)
+            async with (
+                working(spec.timeout_seconds, maximum=max_seconds) as progress,
+                open_conversation(spec, max_chars=max_chars) as session,
+            ):
+                return await session.prompt(prompt, progress=progress)
         except TimeoutError:
             logger.warning("ACP agent=%s timed out", agent)
             raise
