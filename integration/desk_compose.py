@@ -240,6 +240,11 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
             assert sum(ref["原文"] == reply.text and ref["来源"] == reply.agent for ref in records) == 1
             assert "desktop-question" in reply.text and "web-question" in reply.text
 
+        items = [{"kind": "session", "id": finished.session_id}, {"kind": "topic", "id": topic.info.id}]
+        active = await web.post("archive", json={"items": items, "archived": True})
+        assert active.status_code == 200 and not active.json()["topics"]
+        assert all(s["id"] != finished.session_id for s in active.json()["sessions"])
+
         await asyncio.to_thread(
             subprocess.run,
             ["docker", "compose", "-f", "compose.stack.yaml", "restart", "desk", "gateway"],
@@ -249,6 +254,9 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
             timeout=90,
         )
         await asyncio.to_thread(_wait, port, api, None)
+        archived = (await web.get("archive")).json()
+        assert [s["id"] for s in archived["sessions"]] == [finished.session_id]
+        assert [t["id"] for t in archived["topics"]] == [topic.info.id]
         restored = Topic.model_validate_json((await web.get(f"topics/{topic.info.id}")).content)
         assert restored.info.thread == done.info.thread and restored.dialogue == done.dialogue
         question = {"id": uid(), "to": "agy", "question": "after restart", "epoch": 2}
@@ -261,6 +269,10 @@ async def test_compose_round_trip(stack: tuple[int, int, dict[str, str]], local_
         assert "c:" + done.dialogue[-1].id in last.reading.included
         assert "a:" + final.posts[0].replies[0].id in last.reading.included
         assert len(local_model) == 3 and answered.dialogue == done.dialogue
+        assert not (await web.get("workspace")).json()["topics"]
+        visible = await web.post("archive", json={"items": items, "archived": False})
+        assert visible.status_code == 200 and visible.json()["topics"][0]["id"] == topic.info.id
+        assert any(s["id"] == finished.session_id for s in visible.json()["sessions"])
         assert Exchange.model_validate_json((await web.get(f"turns/{key}")).content).status == "cancelled"
         assert (await gateway.get(row_url)).json()["output"] == saved["output"]
         assert (await web.get("threads")).status_code == 200 and len(local_model) == 3

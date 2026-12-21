@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from .models import Ask, Exchange, Preset, Problem, Session, Summary, Topic, TopicInfo
+from .models import Ask, Exchange, Preset, Problem, Session, SetArchive, Summary, Topic, TopicInfo
 
 _SUMMARY = """
     SELECT s.id, s.title, s.agent, s.origin, t.updated_at,
@@ -36,6 +36,9 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS archived_chats (
+                kind TEXT NOT NULL CHECK(kind IN ('session', 'topic')), id TEXT NOT NULL, PRIMARY KEY(kind, id)
+            );
             CREATE TABLE IF NOT EXISTS harness_defaults (
                 agent TEXT PRIMARY KEY, preset TEXT NOT NULL CHECK(json_valid(preset))
             );
@@ -93,12 +96,31 @@ class Store:
                     (agent, preset.model_dump_json()),
                 )
 
-    def topics(self, thread: str | None = None) -> list[TopicInfo]:
+    def set_archive(self, request: SetArchive) -> None:
+        # Only change visibility. Topic snapshots and running turns can be saved independently.
+        with self.db:
+            for item in request.items:
+                lookup = (
+                    "SELECT 1 FROM sessions WHERE id=?" if item.kind == "session" else "SELECT 1 FROM topics WHERE id=?"
+                )
+                if not self.db.execute(lookup, (item.id,)).fetchone():
+                    raise Problem(404, "chat_missing", "部分会话不存在，请刷新后重试。")
+                self.db.execute(
+                    "INSERT INTO archived_chats VALUES (?, ?) ON CONFLICT DO NOTHING"
+                    if request.archived
+                    else "DELETE FROM archived_chats WHERE kind=? AND id=?",
+                    (item.kind, item.id),
+                )
+
+    def topics(self, thread: str | None = None, *, archived: bool | None = None) -> list[TopicInfo]:
         query = "SELECT json_extract(payload, '$.info') AS info FROM topics"
-        params: tuple[str, ...] = ()
+        params: tuple[str | bool, ...] = ()
         if thread:
             query += " WHERE json_extract(payload,'$.info.origin')=? OR json_extract(payload,'$.info.thread.id')=?"
             params = (thread, thread)
+        elif archived is not None:
+            query += " WHERE EXISTS (SELECT 1 FROM archived_chats WHERE kind='topic' AND id=topics.id) = ?"
+            params = (archived,)
         rows = self.db.execute(query + " ORDER BY json_extract(payload,'$.info.updated_at') DESC, rowid DESC", params)
         return [TopicInfo.model_validate_json(row["info"]) for row in rows]
 
@@ -122,9 +144,9 @@ class Store:
                 (topic.info.id, topic.model_dump_json()),
             )
 
-    def summaries(self, thread: str | None = None) -> list[Summary]:
+    def summaries(self, thread: str | None = None, *, archived: bool | None = None) -> list[Summary]:
         query = _SUMMARY
-        params: tuple[str, ...] = ()
+        params: tuple[str | bool, ...] = ()
         if thread:
             query += """
                 WHERE s.origin = ? OR EXISTS (
@@ -135,6 +157,9 @@ class Store:
                 )
             """
             params = (thread, thread)
+        elif archived is not None:
+            query += " WHERE EXISTS (SELECT 1 FROM archived_chats WHERE kind='session' AND id=s.id) = ?"
+            params = (archived,)
         return [
             Summary.model_validate(dict(r))
             for r in self.db.execute(query + " ORDER BY t.updated_at DESC, t.rowid DESC", params)

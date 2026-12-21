@@ -735,6 +735,124 @@ test("Fetching, malformed responses and an empty agent list recover without relo
   await expect(editor(page)).toBeVisible()
 })
 
+test("Batch archive and restore keep both chat types, links and drafts", async ({ page }, testInfo) => {
+  test.setTimeout(45000)
+  const tag = randomUUID().slice(0, 8)
+  const solo = `调研访谈 ${tag}`
+  const group = `整理调研结论 ${tag}`
+  await single(page)
+  await ask(page, solo)
+  await expect(page.locator(".prose")).toContainText(solo)
+  const link = page.url()
+  await editor(page).fill("保留这段草稿")
+  await hit(page, "新讨论")
+  await ask(page, group)
+  await expect(synthesis(page)).toBeVisible({ timeout: 15000 })
+  const discussion = page.url()
+  const other = await again(page)
+  const recents = page.locator(".recents .session-row").filter({ hasText: tag })
+  const search = page.getByRole("searchbox", { name: "搜索会话" })
+  const rows = page.locator(".history-list .session-row")
+
+  await hit(page, "管理会话")
+  await expect(button(page, "归档")).toBeDisabled()
+  await search.fill(solo)
+  await rows.first().click()
+  await expect(button(page, "归档 1 项")).toBeEnabled()
+  await search.fill(tag)
+  await expect(button(page, "归档")).toBeDisabled()
+  await page.getByRole("checkbox", { name: "全选匹配项" }).check()
+  await expect(rows.locator("input:checked")).toHaveCount(2)
+  await page.screenshot({ path: testInfo.outputPath("archive-1440.png"), animations: "disabled" })
+  await page.route(
+    "**/api/archive",
+    (route) => route.fulfill({ json: { code: "test", message: "保存失败" } }),
+    {
+      times: 1,
+    },
+  )
+  await hit(page, "归档 2 项")
+  await expect(page.getByRole("alert")).toContainText("保存失败")
+  await expect(rows.locator("input:checked")).toHaveCount(2)
+  await expect(recents).toHaveCount(2)
+  await hit(page, "归档 2 项")
+  await expect(page).toHaveURL(/#new$/)
+  await expect(recents).toHaveCount(0)
+  await expect(other.locator(".recents .session-row").filter({ hasText: tag })).toHaveCount(0)
+  await expect(other).toHaveURL(discussion)
+  await expect(synthesis(other)).toBeVisible()
+
+  await hit(page, "搜索会话")
+  await search.fill(tag)
+  await expect(page.getByText("没找到匹配的会话")).toBeVisible()
+  await hit(page, "已归档")
+  await rows.filter({ hasText: solo }).click()
+  await expect(page).toHaveURL(link)
+  await expect(editor(page)).toHaveValue("保留这段草稿")
+  await page.setViewportSize({ width: 375, height: 812 })
+  await hit(page, "会话")
+  await hit(page, "已归档")
+  await hit(page, "多选")
+  await rows.filter({ hasText: solo }).click()
+  await expect(page.getByRole("checkbox", { name: "全选" })).toHaveJSProperty("indeterminate", true)
+  await rows.filter({ hasText: group }).click()
+  await expect(button(page, "恢复 2 项")).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: testInfo.outputPath("restore-375.png"), animations: "disabled" })
+  await hit(page, "恢复 2 项")
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  await expect(page).toHaveURL(link)
+  await hit(page, "新讨论")
+  await expect(recents).toHaveCount(2)
+  await recents.filter({ hasText: group }).click()
+  await expect(page).toHaveURL(discussion)
+  await expect(synthesis(page)).toBeVisible()
+})
+
+test("A failed archive refresh hides stale rows and shows progress on retry", async ({ page }) => {
+  await single(page)
+  const label = `检查归档缓存 ${randomUUID().slice(0, 8)}`
+  await ask(page, label)
+  await expect(page.locator(".prose")).toContainText(label)
+  const request = {
+    headers: { "X-Flume-Client": "1" },
+    data: { archived: true, items: [{ kind: "session", id: new URL(page.url()).hash.slice(1) }] },
+  }
+  expect((await page.request.post("/api/archive", request)).ok()).toBe(true)
+  await hit(page, "管理会话")
+  await hit(page, "已归档")
+  const row = page.locator(".pick-row").filter({ hasText: label })
+  await row.click()
+  await expect(button(page, "恢复 1 项")).toBeEnabled()
+
+  let fail = true
+  let resume: (() => void) | undefined
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  await page.route("**/api/archive", async (route) => {
+    if (fail) return route.fulfill({ json: { code: "test", message: "读取归档失败" } })
+    await paused
+    await route.continue()
+  })
+  // A change in a second client triggers a background refresh through the event stream.
+  expect((await page.request.post("/api/archive", request)).ok()).toBe(true)
+  await expect(page.getByRole("alert")).toContainText("读取归档失败")
+  await expect(row).toHaveCount(0)
+  await expect(button(page, "恢复")).toBeDisabled()
+  fail = false
+  await hit(page, "重试")
+  try {
+    await expect(page.getByText("正在加载归档")).toBeVisible()
+    await expect(button(page, "重试")).toHaveCount(0)
+  } finally {
+    resume?.()
+  }
+  await expect(row).toBeVisible()
+  await hit(page, "恢复 1 项")
+  await expect(page.getByRole("dialog")).toHaveCount(0)
+  await expect(page.locator(".recents")).toContainText(label)
+})
+
 test("Home exposes both histories, direct switching keeps drafts, and search accepts session IDs", async ({
   page,
 }, testInfo) => {

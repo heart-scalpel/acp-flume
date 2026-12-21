@@ -290,6 +290,65 @@ def methods(root: Path) -> list[str]:
     return [json.loads(x)["method"] for x in (root / "topic-log.jsonl").read_text().splitlines()]
 
 
+async def test_batch_archive_is_atomic_persistent_and_preserves_history(tmp_path: Path) -> None:
+    async with serve(tmp_path) as web:
+        first = await result(web, await start(web, "retain this", source_thread=ORIGIN))
+        key = first.session_id
+        # The two namespaces can have the same ID.
+        topic = await discussion(web, "also retain this", source_thread=ORIGIN, id=key)
+        topic = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        before = (await web.get("workspace")).json()
+        single = {"kind": "session", "id": key}
+        group = {"kind": "topic", "id": key}
+        batch = {"archived": True, "items": [single, group]}
+        invalid_payloads: list[dict[str, object]] = [
+            {"archived": "false"},
+            {"items": []},
+            {"items": [{"kind": "other", "id": key}]},
+            {"items": [{"kind": "topic", "id": "bad"}]},
+            {"permanent": True},
+        ]
+        for invalid in invalid_payloads:
+            assert (await web.post("archive", json={**batch, **invalid})).status_code == 422
+        missing = {"items": [single, {"kind": "topic", "id": uid()}]}
+        assert (await web.post("archive", json={**batch, **missing})).status_code == 404
+        assert (await web.get("workspace")).json() == before
+        assert (await web.post("archive", json={**batch, "items": [single]})).status_code == 200
+        remaining = (await web.get("workspace")).json()
+        assert not remaining["sessions"] and remaining["topics"] == before["topics"]
+        for _ in range(2):
+            response = await web.post("archive", json=batch)
+            assert response.status_code == 200
+            assert not response.json()["sessions"] and not response.json()["topics"]
+        assert (await web.get("archive")).json() == before
+
+    async with serve(tmp_path) as web:
+        assert (await web.get("archive")).json() == before
+        assert (await web.get("workspace", params={"thread": ORIGIN})).json() == before
+        other = (await web.get("workspace", params={"thread": OTHER})).json()
+        assert not other["sessions"] and not other["topics"]
+        assert (await web.get(f"sessions/{key}")).json()["turns"] == [first.model_dump(mode="json")]
+        saved = Topic.model_validate_json((await web.get(f"topics/{key}")).content)
+        assert saved.rounds == topic.rounds and saved.dialogue == topic.dialogue
+        assert methods(tmp_path).count("thread/queue/add") == 1
+        for _ in range(2):
+            restored = await web.post("archive", json={**batch, "archived": False})
+            assert restored.status_code == 200 and restored.json() == before
+        hidden = (await web.get("archive")).json()
+        assert not hidden["sessions"] and not hidden["topics"]
+
+
+async def test_archiving_keeps_active_work_and_codex_followups(client: httpx.AsyncClient) -> None:
+    turn = await start(client, "live discussion", source_thread=ORIGIN)
+    request = {"archived": True, "items": [{"kind": "session", "id": turn.session_id}]}
+    assert (await client.post("archive", json=request)).status_code == 200
+    assert (await result(client, turn)).status == "completed"
+    followup = await start(client, "next", session_id=turn.session_id, source_thread=ORIGIN)
+    assert (await result(client, followup)).status == "completed"
+    assert not (await client.get("workspace")).json()["sessions"]
+    assert (await client.get("archive")).json()["sessions"][0]["count"] == 2
+
+
 async def test_cancelling_a_closing_writer_still_reaps_its_process(tmp_path: Path) -> None:
     (tmp_path / "delay-exit").touch()
     stdin: asyncio.Future[asyncio.StreamWriter] = asyncio.get_running_loop().create_future()

@@ -56,7 +56,42 @@ dialog[open],
   outline: none;
   color: var(--ink);
 }
+.history[open] {
+  display: flex;
+  flex-direction: column;
+}
+.history > :not(.history-list) {
+  flex: none;
+}
+.history-tools,
+.history-footer,
+.history-footer label {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+}
+.history-tools {
+  gap: 4px;
+  padding: 0 21px 10px;
+  color: var(--muted);
+}
+.history-tools button {
+  height: 32px;
+  padding: 0 10px;
+}
+.history-tools button:where([aria-pressed="true"]) {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 550;
+}
+.history-tools button:where(:last-child) {
+  margin-left: auto;
+}
+.history-tools button:where(:enabled:hover) {
+  color: var(--ink);
+}
 .history-list {
+  min-height: 0;
   padding: 0 14px 14px;
   max-height: min(55vh, 450px);
 }
@@ -65,6 +100,44 @@ dialog[open],
   color: var(--muted);
   padding: 28px 0 40px;
   text-align: center;
+}
+.history-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 12px 21px 12px 25px;
+}
+.history-footer label {
+  gap: 10px;
+  min-height: 36px;
+  color: var(--second);
+}
+.history input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+.history label:has([type="checkbox"]:enabled),
+.history [type="checkbox"]:enabled {
+  cursor: pointer;
+}
+.history label:has([type="checkbox"]:disabled) {
+  color: var(--inactive);
+}
+.pick-row {
+  border-radius: 8px;
+}
+.pick-row:has(:checked) {
+  background: var(--sheet);
+}
+.pick-row:has(:checked):hover {
+  background: var(--mark);
+}
+.archive-error {
+  padding: 0 25px 12px;
+  font-size: 13px;
+  color: var(--danger);
 }
 .dialog-footer,
 .route-confirm,

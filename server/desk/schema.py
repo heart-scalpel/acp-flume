@@ -15,6 +15,7 @@ from .models import (
     OpenTopic,
     Return,
     Session,
+    SetArchive,
     SetLevel,
     Threads,
     Topic,
@@ -24,6 +25,7 @@ from .models import (
 
 class Api(Contract):
     workspace: Workspace
+    archive: SetArchive
     agent: Agent
     catalog: HarnessCatalog
     level: SetLevel

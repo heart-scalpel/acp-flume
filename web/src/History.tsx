@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react"
-import type { Agent, Summary, TopicInfo, Workspace } from "./contract"
+import { useArchive, useSetArchive } from "./api"
+import type { Agent, HistoryRef, Summary, TopicInfo, Workspace } from "./contract"
 import { topicBusy, topicState } from "./discussionState"
 import { Harnesses } from "./Levels"
-import { AgentIcon, age, Icon, Logo, Modal, nameOf, Tool } from "./ui"
+import { AgentIcon, age, Icon, Logo, Modal, nameOf, Retry, Tool } from "./ui"
 
 type Entry = Summary | TopicInfo
 type Navigation = {
@@ -35,22 +36,16 @@ function EntryRow({
   select,
   chosen,
   point,
-}: Navigation & { row: Entry; chosen?: boolean; point?: () => void }) {
+  checked,
+  disabled,
+}: Navigation & { row: Entry; chosen?: boolean; point?: () => void; checked?: boolean; disabled?: boolean }) {
   const id = address(row)
   const { state, busy, problem } = attributes(row)
   const group = "members" in row
   const participants = group ? row.members.map(nameOf).join("、") : state
-  return (
-    <button
-      type="button"
-      className="session-row"
-      title={`${row.title} · ${participants}${group ? ` · ${state}` : ""}`}
-      data-chosen={chosen}
-      aria-current={id === current ? "page" : undefined}
-      onPointerMove={point}
-      onFocus={point}
-      onClick={() => select(id)}
-    >
+  const title = `${row.title} · ${participants}${group ? ` · ${state}` : ""}`
+  const content = (
+    <>
       {group ? <Icon name="discuss" size={17} /> : <AgentIcon agent={row.agent} size={17} />}
       <span className="row-text">
         <span className="row-title">{row.title}</span>
@@ -63,11 +58,38 @@ function EntryRow({
         </span>
       </span>
       {busy && <span className="spinner" role="status" aria-label={group ? state : "正在回复"} />}
+    </>
+  )
+  if (checked !== undefined) {
+    return (
+      <label className="session-row pick-row" title={title} data-chosen={chosen} onPointerMove={point}>
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={() => select(id)} />
+        {content}
+      </label>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className="session-row"
+      title={title}
+      data-chosen={chosen}
+      aria-current={id === current ? "page" : undefined}
+      onPointerMove={point}
+      onFocus={point}
+      onClick={() => select(id)}
+    >
+      {content}
     </button>
   )
 }
 
-export function Recents({ workspace, compact, ...navigation }: ListProps & { compact: boolean }) {
+export function Recents({
+  workspace,
+  compact,
+  manage,
+  ...navigation
+}: ListProps & { compact: boolean; manage: () => void }) {
   const list = useRef<HTMLDivElement>(null)
   const [expanded, expand] = useState(false)
   const entries = recentEntries(workspace)
@@ -84,7 +106,8 @@ export function Recents({ workspace, compact, ...navigation }: ListProps & { com
     <section className="recent-group" aria-label="最近会话">
       <div className="group-heading">
         <h2>最近会话</h2>
-        {truncate ? (
+        {!truncate && entries.length > 0 && <span>{entries.length}</span>}
+        {truncate && (
           <button
             type="button"
             aria-label={expanded ? "收起最近会话" : "展开全部会话"}
@@ -94,12 +117,16 @@ export function Recents({ workspace, compact, ...navigation }: ListProps & { com
             {expanded ? "收起" : `全部 ${entries.length}`}
             <Icon name="down" size={14} />
           </button>
-        ) : (
-          entries.length > 0 && <span>{entries.length}</span>
         )}
+        <button type="button" aria-label="管理会话" title="批量归档或恢复会话" onClick={manage}>
+          <Icon name="archive" size={14} />
+          管理
+        </button>
       </div>
       <div className="recents" ref={list}>
-        {!entries.length && <p className="no-history">发送第一条消息后，会话会显示在这里。</p>}
+        {!entries.length && (
+          <p className="no-history">发送消息开始新会话，或在「管理」中查看已归档的会话。</p>
+        )}
         {(truncate && !expanded ? entries.slice(0, limit) : entries).map((row) => (
           <EntryRow key={address(row)} row={row} {...navigation} />
         ))}
@@ -108,7 +135,7 @@ export function Recents({ workspace, compact, ...navigation }: ListProps & { com
   )
 }
 
-type Controls = { start: () => void; search: () => void }
+type Controls = { start: () => void; search: () => void; manage: () => void }
 
 export function Sidebar({
   workspace,
@@ -116,6 +143,7 @@ export function Sidebar({
   failed,
   search,
   start,
+  manage,
   ...navigation
 }: Navigation & Controls & { workspace?: Workspace; agents: Agent[]; failed: boolean }) {
   const [collapsed, collapse] = useState(false)
@@ -152,7 +180,7 @@ export function Sidebar({
       </div>
       {!collapsed &&
         (workspace ? (
-          <Recents workspace={workspace} compact={false} {...navigation} />
+          <Recents workspace={workspace} compact={false} manage={manage} {...navigation} />
         ) : failed ? (
           <p className="no-history">会话列表加载失败</p>
         ) : (
@@ -165,43 +193,87 @@ export function Sidebar({
   )
 }
 
-export function History({ workspace, current, select, close }: ListProps & { close: () => void }) {
-  const [needle, filter] = useState("")
+export function History({
+  workspace,
+  current,
+  select,
+  close,
+  manage,
+}: ListProps & { close: () => void; manage: boolean }) {
+  const [needle, setNeedle] = useState("")
   const [cursor, choose] = useState(0)
+  const [archived, setArchived] = useState(false)
+  const [picked, setPicked] = useState<Set<string> | null>(manage ? new Set() : null)
+  const archive = useArchive(archived)
+  const change = useSetArchive()
   const list = useRef<HTMLDivElement>(null)
-  const results = recentEntries(workspace).filter((row) => {
+  const saved = archive.isSuccess ? archive.data : undefined
+  const source = archived ? saved : workspace
+  const results = (source ? recentEntries(source) : []).filter((row) => {
     const agents = "members" in row ? [...row.members, "codex", "讨论"] : [row.agent]
     return [row.title, row.id, "members" in row ? "多人讨论" : "单人会话", ...agents, ...agents.map(nameOf)]
       .join(" ")
       .toLowerCase()
       .includes(needle.trim().toLowerCase())
   })
+  const selected = results.filter((row) => picked?.has(address(row)))
+  const all = results.length > 0 && selected.length === results.length
+  const pending = change.isPending
+  function filter(value: string) {
+    setNeedle(value)
+    choose(0)
+    if (picked) setPicked(new Set())
+    change.reset()
+  }
+  function activate(id: string) {
+    if (!picked) return select(id)
+    const next = new Set(picked)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setPicked(next)
+    change.reset()
+  }
+  function apply() {
+    const items = selected.map(
+      (row): HistoryRef => ({
+        kind: "members" in row ? "topic" : "session",
+        id: row.id,
+      }),
+    )
+    change.mutate(
+      { items, archived: !archived },
+      {
+        onSuccess: () => {
+          if (!archived && selected.some((row) => address(row) === current)) select("new")
+          else close()
+        },
+      },
+    )
+  }
   return (
-    <Modal title="搜索会话" kind="history" close={close}>
+    <Modal title={picked ? "管理会话" : "搜索会话"} kind="history" close={close}>
       <label className="search">
         <Icon name="search" />
         <input
-          data-focus=""
+          data-focus={manage ? undefined : ""}
+          disabled={pending}
           type="search"
           aria-label="搜索会话"
           placeholder="搜索标题、助手或会话 ID"
           value={needle}
-          onChange={(e) => {
-            filter(e.target.value)
-            choose(0)
-          }}
+          onChange={(e) => filter(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || !results.length) return
             const entry = results[cursor]
             if (e.key === "Enter" && entry) {
               e.preventDefault()
-              select(address(entry))
+              activate(address(entry))
             }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault()
               const index = (cursor + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length
               choose(index)
-              list.current?.querySelectorAll("button")[index]?.scrollIntoView({ block: "nearest" })
+              list.current?.querySelectorAll(".session-row")[index]?.scrollIntoView({ block: "nearest" })
             }
           }}
         />
@@ -209,15 +281,42 @@ export function History({ workspace, current, select, close }: ListProps & { clo
           <Tool
             name="close"
             label="清空搜索"
+            disabled={pending}
             size={16}
             onClick={(e) => {
               filter("")
-              choose(0)
               e.currentTarget.parentElement?.querySelector("input")?.focus()
             }}
           />
         )}
       </label>
+      <div className="history-tools">
+        {([false, true] as const).map((hidden) => (
+          <button
+            type="button"
+            key={String(hidden)}
+            aria-pressed={archived === hidden}
+            disabled={pending}
+            onClick={() => {
+              if (archived === hidden) return
+              setArchived(hidden)
+              filter("")
+            }}
+          >
+            {hidden ? "已归档" : "最近会话"}
+          </button>
+        ))}
+        <button
+          type="button"
+          disabled={pending}
+          onClick={() => {
+            setPicked(picked ? null : new Set())
+            change.reset()
+          }}
+        >
+          {picked ? "取消多选" : "多选"}
+        </button>
+      </div>
       <div className="history-list" ref={list}>
         {results.map((row, i) => (
           <EntryRow
@@ -226,11 +325,60 @@ export function History({ workspace, current, select, close }: ListProps & { clo
             chosen={i === cursor}
             point={() => choose(i)}
             current={current}
-            select={select}
+            select={activate}
+            checked={picked?.has(address(row))}
+            disabled={pending}
           />
         ))}
-        {!results.length && <p role="status">{needle ? "没找到匹配的会话" : "还没有会话记录"}</p>}
+        {archived && !source && archive.isFetching && (
+          <p role="status">
+            <span className="spinner" /> 正在加载归档
+          </p>
+        )}
+        {archived && archive.error && !archive.isFetching && (
+          <Retry message={archive.error.message} retry={() => void archive.refetch()} />
+        )}
+        {source && !results.length && (
+          <p role="status">
+            {needle ? "没找到匹配的会话" : archived ? "还没有已归档的会话" : "暂无最近会话"}
+          </p>
+        )}
       </div>
+      {picked && (
+        <>
+          {change.error && (
+            <div className="archive-error" role="alert">
+              {change.error.message}
+            </div>
+          )}
+          <div className="history-footer">
+            <label>
+              <input
+                type="checkbox"
+                checked={all}
+                ref={(input) => {
+                  if (input) input.indeterminate = !all && selected.length > 0
+                }}
+                disabled={pending || !results.length}
+                onChange={() => {
+                  setPicked(all ? new Set() : new Set(results.map(address)))
+                  change.reset()
+                }}
+              />
+              {needle ? "全选匹配项" : "全选"}
+            </label>
+            <button type="button" className="primary" disabled={pending || !selected.length} onClick={apply}>
+              {pending ? (
+                <span className="spinner" />
+              ) : (
+                <Icon name={archived ? "restore" : "archive"} size={16} />
+              )}
+              {archived ? "恢复" : "归档"}
+              {selected.length > 0 && ` ${selected.length} 项`}
+            </button>
+          </div>
+        </>
+      )}
     </Modal>
   )
 }

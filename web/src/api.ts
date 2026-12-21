@@ -1,6 +1,16 @@
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
-import type { Ask, HostCommand, Note, OpenTopic, Return, SetLevel, Workspace } from "./contract"
+import type {
+  Ask,
+  HistoryRef,
+  HostCommand,
+  Note,
+  OpenTopic,
+  Return,
+  SetArchive,
+  SetLevel,
+  Workspace,
+} from "./contract"
 import {
   isAgent,
   isAsk,
@@ -13,6 +23,7 @@ import {
   isOpenTopic,
   isReturn,
   isSession,
+  isSetArchive,
   isSetLevel,
   isThreads,
   isTopic,
@@ -28,7 +39,7 @@ export const queries = new QueryClient({
 async function request<T>(
   path: string,
   validate: (value: unknown) => value is T,
-  payload?: Ask | Return | OpenTopic | Note | HostCommand | SetLevel | null,
+  payload?: Ask | Return | OpenTopic | Note | HostCommand | SetLevel | SetArchive | null,
   signal?: AbortSignal,
   timeoutMs = 25000,
 ): Promise<T> {
@@ -93,6 +104,26 @@ export function useWorkspace() {
   return useQuery({
     queryKey: ["desk", "workspace"],
     queryFn: () => request("workspace", isWorkspace),
+  })
+}
+
+export function useArchive(enabled: boolean) {
+  return useQuery({
+    queryKey: ["desk", "archive"],
+    queryFn: () => request("archive", isWorkspace),
+    enabled,
+    gcTime: 0,
+  })
+}
+
+export function useSetArchive() {
+  return useMutation({
+    mutationFn: async (data: { items: HistoryRef[]; archived: boolean }) => {
+      if (!isSetArchive(data)) throw new Error("请选择要操作的会话。")
+      return request("archive", isWorkspace, data)
+    },
+    onSuccess: (workspace) => queries.setQueryData(["desk", "workspace"], workspace),
+    onSettled: refresh,
   })
 }
 

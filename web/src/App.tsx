@@ -21,7 +21,7 @@ function onSizeChange(notify: () => void) {
 
 export function App() {
   const [key, change] = useState(currentId)
-  const [recent, show] = useState(false)
+  const [recent, show] = useState<"search" | "manage" | null>(null)
   const compact = useSyncExternalStore(onSizeChange, () => smallScreen.matches)
   const workspace = useWorkspace()
   const group = key.startsWith("topic/")
@@ -33,7 +33,7 @@ export function App() {
   const online = useConnection()
   const agents = useMemo(() => availableAgents(workspace.data?.agents ?? []), [workspace.data?.agents])
   const select = useCallback((next: string) => {
-    show(false)
+    show(null)
     if (next !== currentId()) history.pushState(null, "", `#${next}`)
     change(next)
   }, [])
@@ -47,13 +47,13 @@ export function App() {
   useEffect(() => {
     function sync() {
       change(currentId())
-      show(false)
+      show(null)
     }
     function keydown(event: KeyboardEvent) {
       if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return
       if (document.querySelector("dialog[open]:not(.history)")) return
       event.preventDefault()
-      if (workspace.data) show((v) => !v)
+      if (workspace.data) show((v) => (v ? null : "search"))
     }
     window.addEventListener("hashchange", sync)
     document.addEventListener("keydown", keydown)
@@ -71,7 +71,8 @@ export function App() {
     if (starting) document.querySelector<HTMLTextAreaElement>(".starter textarea")?.focus()
     else select("new")
   }
-  const search = () => show(true)
+  const search = () => show("search")
+  const manage = () => show("manage")
   function bar(views?: ReactNode) {
     if (!compact && !views) return null
     return (
@@ -115,6 +116,7 @@ export function App() {
           select={select}
           start={start}
           search={search}
+          manage={manage}
         />
       )}
       <div className="workspace">
@@ -152,12 +154,18 @@ export function App() {
         )}
         {compact && starting && workspace.data && (
           <nav className="home-history" aria-label="会话导航">
-            <Recents workspace={workspace.data} compact current={key} select={select} />
+            <Recents workspace={workspace.data} compact current={key} select={select} manage={manage} />
           </nav>
         )}
       </div>
       {recent && workspace.data && (
-        <History workspace={workspace.data} current={key} select={select} close={() => show(false)} />
+        <History
+          workspace={workspace.data}
+          current={key}
+          select={select}
+          manage={recent === "manage"}
+          close={() => show(null)}
+        />
       )}
     </div>
   )

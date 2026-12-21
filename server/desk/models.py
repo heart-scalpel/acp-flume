@@ -341,6 +341,16 @@ class Topic(Record):
     waiting: str | None = None
 
 
+class HistoryRef(Contract):
+    kind: Literal["session", "topic"]
+    id: Id
+
+
+class SetArchive(Contract):
+    items: list[HistoryRef] = Field(min_length=1)
+    archived: bool
+
+
 class Workspace(Contract):
     agents: list[Agent]
     sessions: list[Summary]

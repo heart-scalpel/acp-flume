@@ -34,6 +34,7 @@ from .models import (
     Problem,
     Return,
     Session,
+    SetArchive,
     SetLevel,
     Threads,
     Topic,
@@ -68,6 +69,7 @@ async def local_only(request: Request, call_next: RequestResponseEndpoint) -> Re
     if (
         linked is not None
         and (request.method == "POST" or request.url.path in ("/api/ready", "/api/threads"))
+        and request.url.path != "/api/archive"
         and not linked()
     ):
         return _failure(503, "bridge_offline", "本机连接程序未就绪，请运行 make docker-up。")
@@ -139,6 +141,14 @@ def workspace_app(
     @app.get("/api/workspace")
     async def workspace(thread: Id | None = None) -> Workspace:
         return desk.workspace(thread)
+
+    @app.get("/api/archive")
+    async def archive() -> Workspace:
+        return desk.workspace(None, archived=True)
+
+    @app.post("/api/archive")
+    async def set_archive(request: SetArchive) -> Workspace:
+        return desk.set_archive(request)
 
     @app.get("/api/harnesses/{agent}")
     async def harness(agent: AgentName, refresh: bool = False) -> HarnessCatalog:

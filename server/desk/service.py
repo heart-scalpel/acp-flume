@@ -22,6 +22,7 @@ from .models import (
     Problem,
     Return,
     Session,
+    SetArchive,
     SetLevel,
     Thread,
     Workspace,
@@ -66,9 +67,18 @@ class Desk:
         self.notify()
         return turn
 
-    def workspace(self, thread: str | None) -> Workspace:
-        agents = [a.model_copy(update={"preset": self.store.preset(a.name)}) for a in self.agents]
-        return Workspace(agents=agents, sessions=self.store.summaries(thread), topics=self.store.topics(thread))
+    def workspace(self, thread: str | None, *, archived: bool = False) -> Workspace:
+        # Codex thread lookups must retain every association, including hidden chats.
+        return Workspace(
+            agents=[a.model_copy(update={"preset": self.store.preset(a.name)}) for a in self.agents],
+            sessions=self.store.summaries(thread, archived=archived),
+            topics=self.store.topics(thread, archived=archived),
+        )
+
+    def set_archive(self, request: SetArchive) -> Workspace:
+        self.store.set_archive(request)
+        self.notify()
+        return self.workspace(None)
 
     def agent(self, name: str) -> Agent:
         for agent in self.agents:

@@ -14,11 +14,8 @@
   display: flex;
   align-items: center;
 }
-.brand-row,
-.group-heading {
-  justify-content: space-between;
-}
 .brand-row {
+  justify-content: space-between;
   min-height: 68px;
   padding: 0 2px 0 10px;
 }
@@ -66,9 +63,12 @@
 }
 .group-heading > span {
   font-size: 12px;
-  padding-right: 7px;
+}
+.group-heading button:where(:first-of-type) {
+  margin-left: auto;
 }
 .group-heading {
+  gap: 6px;
   min-height: 32px;
   padding: 0 3px 0 11px;
   color: var(--muted);
