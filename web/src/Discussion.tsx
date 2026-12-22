@@ -268,12 +268,12 @@ function Invitation({
   inspect: () => void
 }) {
   const note = post.request
-  const target =
-    note.to === "none"
-      ? "仅发布"
-      : note.to === "all" || note.to === "reviewers"
-        ? "全体助手"
-        : nameOf(note.to)
+  const target = note.to === "all" ? "全体助手" : nameOf(note.to)
+  let invitation = note.to === "none" ? target : `点名 ${target}`
+  if (note.to === "reviewers" && post.replies.length < topic.info.members.length) {
+    const names = post.replies.map((r) => nameOf(r.agent)).join("、")
+    invitation = names ? `点名 ${names}` : "本轮已无可用助手"
+  }
   const from = post.stage
     ? `主持 · 互评 ${post.stage}/2`
     : note.source_thread
@@ -281,11 +281,7 @@ function Invitation({
         ? "Codex · 项目任务"
         : "Codex"
       : undefined
-  const label = [
-    from,
-    first && !from ? null : note.to === "none" ? target : `点名 ${target}`,
-    note.change ? "更新共同要求" : null,
-  ]
+  const label = [from, first && !from ? null : invitation, note.change ? "更新共同要求" : null]
     .filter(Boolean)
     .join(" · ")
   const latest = index === topic.rounds.length - 1

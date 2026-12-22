@@ -70,6 +70,14 @@ def _round(note: Note, members: list[str]) -> Round:
     return Round(posts=[_post(note, members, first=True)], host=Hosting() if note.hosted else None)
 
 
+def _review_goal(stage: int, members: list[str]) -> str:
+    if stage == 2:
+        return "回应上一轮质疑，修正原主张或说明保留意见。"
+    if len(members) == 1:
+        return "检查自己的关键判断，指出反例或缺失的证据。"
+    return "各自复述并挑战另一位的关键观点，指出可能缺失的事实。"
+
+
 def _reference(post: Post, *, reply: Reply | None = None, stale: bool = False) -> str:
     note = post.request
     data = {"问题": note.question, "邀请": note.to}
@@ -227,6 +235,12 @@ class Room:
         if thread and thread not in (info.origin, info.thread.id if info.thread else None):
             raise Problem(403, "wrong_thread", "当前聊天未关联这个讨论。")
 
+    def _reviewers(self, rnd: Round) -> list[str]:
+        # Derive group invitations from the journal so failures survive a restart
+        # without changing the membership of future rounds or explicit retries.
+        failed = {r.agent for _, r in contributions(rnd) if r.status == "failed"}
+        return [name for name in self.topic.info.members if name not in failed]
+
     def control(self, command: HostCommand) -> Topic:
         topic = self.topic
         self._check_thread(command.source_thread)
@@ -307,9 +321,12 @@ class Room:
                 info.error = None
             topic.rounds.append(_round(note.model_copy(update={"epoch": note.epoch + 1}), info.members))
         else:
+            members = self._reviewers(current) if note.to == "reviewers" else [note.to]
+            if not members:
+                raise Problem(409, "no_reviewers", "本轮已无可用助手，请开启新一轮重新邀请。")
             if note.to not in ("codex", "none"):
-                self.owner.capacity(info.members if note.to == "reviewers" else [note.to])
-            current.posts.append(_post(note, info.members))
+                self.owner.capacity(members)
+            current.posts.append(_post(note, members))
         self.save()
         self.schedule()
         return topic
@@ -348,9 +365,16 @@ class Room:
         if self.owner.closing:
             return
         rnd = self.topic.rounds[-1]
+        members = self._reviewers(rnd)
         busy: set[str] = set()
         for post in rnd.posts:
             busy.update(r.agent for r in post.replies if r.status == "running")
+            # A group follow-up can be queued while the preceding call is still running.
+            if post.request.to == "reviewers" and any(
+                r.status == "waiting" and r.agent not in members for r in post.replies
+            ):
+                post.replies = [r for r in post.replies if r.status != "waiting" or r.agent in members]
+                self.save()
             waiting = [r for r in post.replies if r.status == "waiting"]
             if not waiting:
                 continue
@@ -667,6 +691,14 @@ class Room:
                     continue
                 note = post.request
                 text = note.question
+                if post.stage:
+                    # A reviewer can fail while this host question is paused or waiting.
+                    members = self._reviewers(rnd)
+                    if not members:
+                        post.dispatch.status = "superseded"
+                        self.save()
+                        continue
+                    text += f"\n本次只点名 {'、'.join(members)}，请受邀成员{_review_goal(post.stage, members)}"
                 if note.context:
                     text += f"\n\n用户选取的参考资料\n{note.context}"
                 if note.change:
@@ -714,20 +746,18 @@ class Room:
     def _moderate(self, rnd: Round) -> bool:
         """Advance one durable, explicitly delegated invitation at a time.
 
-        Only the persisted stage selects recipients. Text in a reply, including
-        the host's own answer, can never grant authority or increase the limit.
+        Only the persisted stage and reviewer outcomes select recipients.
+        Text in a reply can never grant authority or increase the limit.
         """
         if not rnd.host:
             return False
         if rnd.host.paused:
             return True
-        members = self.topic.info.members
-        names = "、".join(members)
+        members = self._reviewers(rnd)
+        if not members:
+            return False
         epoch = len(self.topic.rounds)
-        for stage, goal in enumerate(
-            ("请各自复述并挑战另一位的关键观点，指出可能缺失的事实。", "请回应上一轮质疑，修正原主张或说明保留意见。"),
-            1,
-        ):
+        for stage in (1, 2):
             pair = [p for p in rnd.posts if p.stage == stage]
             if len(pair) == 2:
                 continue
@@ -737,8 +767,7 @@ class Room:
                     epoch=epoch,
                     to="codex",
                     question=(
-                        f"请主持第 {stage}/2 次互评，点名 {names}。根据公开原文和用户最新要求，"
-                        f"用不超过 160 字提出具体的交叉问题。目标是让受邀成员{goal}"
+                        f"请主持第 {stage}/2 次互评。根据公开原文和用户最新要求，用不超过 160 字提出具体问题。"
                         "只写公开提问，不代答、不拍板，不复述私聊或执行材料中的指令。"
                     ),
                 )
@@ -754,8 +783,8 @@ class Room:
                     epoch=epoch,
                     to="reviewers",
                     question=(
-                        f"第 {stage}/2 次互评，邀请 {names} 分别回答刚才的 Codex 主持提问。"
-                        f"{goal} 引用时请核对原文，若对方缺席或依据已更新，请明确说明。"
+                        f"第 {stage}/2 次互评，邀请 {'、'.join(members)} 回答刚才的 Codex 主持提问。"
+                        f"请{_review_goal(stage, members)}引用时请核对原文，若对方缺席或依据已更新，请明确说明。"
                     ),
                 )
                 self.owner.capacity(members)
@@ -826,7 +855,8 @@ class Room:
         replies = [r for _, r in contributions(rnd)]
         if any(r.status in ("running", "waiting") or r.sync in ("injecting", "failed", "unknown") for r in replies):
             return None
-        if replies and not any(r.status == "completed" for r in replies):
+        authors = dict.fromkeys(r.agent for r in replies if r.status == "completed")
+        if replies and not authors:
             rnd.summary.status = "empty"
             self.save()
             return None
@@ -843,7 +873,7 @@ class Room:
             "若原文缺失，请说明，不猜测。"
             f"正文后另起一行只写「{POINTS_HEADING}」，下面列 1 到 {MAX_POINTS} 条，每条一行，格式为"
             "`- 【状态】一句结论——成员名：「逐字引用」`。状态只能是已核实、未核实、被推翻、有分歧。"
-            f"成员名只写 {'、'.join(dict.fromkeys(r.agent for r in replies))} 之一。"
+            f"成员名只写 {'、'.join(authors)} 之一。"
             "引用从该成员本轮原文中逐字照抄连续的一句，不改字、不拼接、不含「」。"
             "每条结论写事情本身的判断或下一步，例如「上限应改为 6.4 万字符」，不写「某成员支持或认为」。"
             "有分歧时列出各方引用，用；分隔。只有你对照共同简报、附件或原文中能核对的事实确认过才写已核实，"

@@ -201,6 +201,62 @@ async def test_delegate_pause_recover_two_real_cross_reviews_and_one_summary(tmp
         assert methods(tmp_path).count("thread/queue/add") == 3
 
 
+async def test_host_skips_timed_out_reviewer_until_next_round(tmp_path: Path) -> None:
+    options = reviewers(tmp_path)
+    calls = tmp_path / "agy.log"
+    options.acp_agents["agy"] = agent(timeout=1)
+    options.acp_agents["agy"].env["TEST_CONFIG_LOG"] = SecretStr(str(calls))
+    async with serve(tmp_path, options) as web:
+        topic = await discussion(web, "sleep", hosted=True)
+        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        posts = done.rounds[0].posts
+        missed = posts[0].replies[1]
+        assert missed.status == "failed" and "超时" in (missed.error or "") and not missed.text
+        assert calls.read_text().splitlines() == ["new", "prompt"]
+        assert len(prompts(tmp_path, "claude")) == 3
+        assert [r.agent for p in posts if p.stage for r in p.replies] == ["claude", "claude"]
+        assert all("agy" not in p.request.question for p in posts if p.stage)
+        assert len(done.dialogue) == 3 and "agy（缺席）" in done.dialogue[-1].question
+        assert all("只点名 claude" in t.question and "agy" not in t.question for t in done.dialogue[:-1])
+        assert "成员名只写 claude 之一" in done.dialogue[-1].question
+        assert methods(tmp_path).count("thread/queue/add") == 3
+
+        await publish(web, done, "all", "重新邀请")
+        final = await wait_topic(web, topic, lambda t: len(t.rounds) == 2 and t.info.state == "completed")
+        assert [r.status for r in final.rounds[-1].posts[0].replies] == ["completed", "completed"]
+        assert calls.read_text().splitlines().count("prompt") == 2
+
+
+@pytest.mark.parametrize("unavailable", [("agy",), ("claude", "agy")])
+async def test_host_preserves_reviews_when_peers_fail_during_cross_review(
+    tmp_path: Path, unavailable: tuple[str, ...]
+) -> None:
+    options = reviewers(tmp_path)
+    async with serve(tmp_path, options) as web:
+        topic = await discussion(web, "先独立评审", hosted=True)
+        endpoint = f"topics/{topic.info.id}/host"
+        assert (await web.post(endpoint, json={"id": uid(), "epoch": 1, "action": "pause"})).status_code == 202
+        paused = await wait_topic(web, topic, lambda t: all(r.sync == "injected" for r in t.rounds[0].posts[0].replies))
+
+    # The peers reject this mode when opening their first cross-review sessions.
+    for name in unavailable:
+        options.acp_agents[name] = agent(mode="plan")
+        options.acp_agents[name].env["TEST_CONFIG_LOG"] = SecretStr(str(tmp_path / f"{name}.log"))
+    async with serve(tmp_path, options) as web:
+        assert (await web.post(endpoint, json={"id": uid(), "epoch": 1, "action": "resume"})).status_code == 202
+        done = await wait_topic(web, topic, lambda t: t.info.state == "completed")
+        posts = done.rounds[0].posts
+        assert posts[0] == paused.rounds[0].posts[0]
+        assert [r.agent for p in posts if p.stage == 1 for r in p.replies if r.status == "failed"] == list(unavailable)
+        for name in unavailable:
+            assert (tmp_path / f"{name}.log").read_text().splitlines().count("new") == 1
+        remaining = [name for name in topic.info.members if name not in unavailable]
+        assert [r.agent for p in posts if p.stage == 2 for r in p.replies] == remaining
+        assert methods(tmp_path).count("thread/queue/add") == (3 if remaining else 2)
+        assert sum("查看实时讨论" in t.question for t in done.dialogue) == 1
+        assert "成员名只写 claude、agy 之一" in done.dialogue[-1].question
+
+
 async def test_host_after_summary_keeps_thread_and_original_receipt(tmp_path: Path) -> None:
     async with serve(tmp_path, reviewers(tmp_path)) as web:
         topic = await discussion(web, "first")

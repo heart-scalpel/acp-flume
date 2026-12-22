@@ -441,6 +441,9 @@ async def test_topic_rejects_invalid_members_and_reports_total_failure(
     topic = await discussion(client, "partial")
     done = await wait_topic(client, topic, lambda t: t.info.state == "empty")
     assert all(r.status == "failed" and not r.text for r in done.rounds[0].posts[0].replies)
+    followup = {"id": uid(), "epoch": 1, "to": "reviewers", "question": "再讨论"}
+    response = await client.post(f"topics/{topic.info.id}/posts", json=followup)
+    assert response.status_code == 409 and response.json()["code"] == "no_reviewers"
     assert "thread/queue/add" not in methods(tmp_path)
 
 
@@ -483,6 +486,27 @@ async def test_discussion_missing_reviewer_does_not_block_the_other(tmp_path: Pa
         assert one.sync == "injected" and two.sync == "skipped" and two.status == "failed"
         assert len(done.dialogue) == 1 and "agy（缺席）" in done.dialogue[0].question
         assert methods(tmp_path).count("thread/inject_items") == 2
+        assert methods(tmp_path).count("thread/queue/add") == 1
+
+
+async def test_group_followups_skip_failed_reviewers_even_when_already_waiting(tmp_path: Path) -> None:
+    options = Options(acp_agents={"claude": agent(), "agy": agent(mode="plan")})
+    async with serve(tmp_path, options) as client:
+        topic = await discussion(client, "decision")
+        path = f"topics/{topic.info.id}/posts"
+        note = {"id": uid(), "epoch": 1, "to": "reviewers", "question": "排队互评"}
+        queued = Topic.model_validate_json((await client.post(path, json=note)).content)
+        assert [r.status for r in queued.rounds[0].posts[-1].replies] == ["waiting", "waiting"]
+        done = await wait_topic(client, topic, lambda t: t.info.state == "completed")
+        assert [(r.agent, r.status) for r in done.rounds[0].posts[-1].replies] == [("claude", "completed")]
+    async with serve(tmp_path, peers()) as client:
+        assert (await client.post(path, json=note)).status_code == 202
+        assert (await client.post(path, json={**note, "question": "冲突"})).status_code == 409
+        assert (await client.post(path, json={**note, "id": uid(), "question": "再评"})).status_code == 202
+        final = await wait_topic(client, topic, lambda t: t.rounds[0].posts[-1].replies[0].sync == "injected")
+        assert len(final.rounds[0].posts) == 3
+        assert [r.agent for r in final.rounds[0].posts[-1].replies] == ["claude"]
+        assert final.rounds[0].summary == done.rounds[0].summary
         assert methods(tmp_path).count("thread/queue/add") == 1
 
 

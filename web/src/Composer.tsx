@@ -193,7 +193,7 @@ export function Composer({
       : to === "none"
         ? "全员可见，无人需要回答"
         : to === "reviewers"
-          ? "全体助手回答，不自动综合"
+          ? "本轮可用助手回答，不自动综合"
           : `全员可见，仅 ${nameOf(to)} 回答`
   const agent = nameOf(members[0] ?? "")
   const placeholder = starting
