@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import type { Round } from "../src/contract"
+import { summaryOf } from "../src/discussionState"
 import Prose from "../src/Prose"
 import { haystack, needle, parsePoints, readable } from "../src/points"
 
@@ -26,7 +28,7 @@ test("Only the authored 结论要点 section becomes findings, capped at five", 
   expect(parsed?.body).not.toContain("草稿不会丢。")
   expect(points).toHaveLength(5)
   expect(points?.[0]).toEqual({
-    status: "verified",
+    status: "conclusion",
     claim: "草稿不会丢。",
     citations: [{ agent: "claude", quote: "草稿保存在本机" }],
   })
@@ -36,6 +38,67 @@ test("Only the authored 结论要点 section becomes findings, capped at five", 
   ])
   expect(parsePoints("**结论**：没有固定格式的旧综合。")).toBeNull()
   expect(parsePoints("结论要点\n- 【很重要】格式不对。——agy：「原句」")?.points).toEqual([])
+})
+
+test("A change of mind points to the stated invitation, even when the author repeats the old claim", () => {
+  const round: Round = {
+    brief: "injected",
+    host: null,
+    summary: { id: "job", status: "completed", turn_id: "turn", receipt: null, error: null, bundle: null },
+    posts: ["可以自动重发。", "原说可以自动重发。现在要先查回执。", "后续才补的记录。"].map((text, i) => ({
+      request: { id: `q${i}`, question: "怎样重试？", to: "claude", epoch: 1 },
+      created_at: i,
+      replies: [
+        {
+          id: `r${i}`,
+          agent: "claude",
+          text,
+          status: "completed",
+          sync: "injected",
+          updated_at: i + 1,
+          error: null,
+          actual: null,
+          preset: null,
+        },
+      ],
+      dispatch: null,
+      notice: "injected",
+      reading: null,
+      stage: 0,
+    })),
+  }
+  const read = (...lines: string[]) =>
+    summaryOf(round, {
+      id: "turn",
+      client_id: "job",
+      question: "",
+      answer: ["结论要点", ...lines].join("\n"),
+      created_at: 2,
+      completed_at: 2,
+      status: "completed",
+    }).points[0]
+  const point = read(
+    "- 【建议】先查回执。",
+    "  依据：重试前需要知道是否已发送。——claude#2：「现在要先查回执。」",
+    "  改判：原建议直接重发，现改为先查回执。——claude#1：「可以自动重发。」；claude#2：「现在要先查回执。」",
+  )
+  expect(read("- 【已核实】无需查回执。——claude#2：「现在要先查回执。」")?.status).toBe("conclusion")
+  expect(point?.citations.map((c) => [c.reason?.label, c.answer])).toEqual([
+    ["依据", "r1"],
+    ["改判", "r0"],
+    ["改判", "r1"],
+  ])
+  for (const missing of [
+    "claude#1：「现在要先查回执。」",
+    "agy#2：「现在要先查回执。」",
+    "claude#3：「后续才补的记录。」",
+    "claude：「可以自动重发。」",
+  ]) {
+    const unsupported = read(`- 【已核实】不会重发。——${missing}`)
+    expect(unsupported?.status).toBe("unverified")
+    expect(unsupported?.citations[0]?.answer).toBeUndefined()
+  }
+  expect(read("- 【结论】已送达。", "依据：没有原文")).toBeUndefined()
 })
 
 test("Overlapping citations keep the focused quote addressable without nesting marks", () => {

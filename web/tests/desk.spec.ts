@@ -516,7 +516,8 @@ test("Inline findings verify exact sources and surface a later Codex answer on d
   const points = page.getByRole("region", { name: "结论要点" })
   const findings = points.locator(".claim")
   await expect(findings).toHaveCount(2)
-  await expect(findings.first().locator("b")).toHaveText("已核实")
+  await expect(findings.first().locator("b")).toHaveText("结论")
+  await expect(points).not.toContainText("已核实")
   await expect(findings.nth(1).locator("b")).toHaveText("有分歧")
   await expect(points.locator(".unmatched")).toHaveCount(1)
   await expect(points.locator(".unmatched small")).toHaveText("未找到对应原话")
@@ -1095,6 +1096,86 @@ test("Per-assistant levels persist for the next Web and skill task while an acti
   await page.screenshot({ path: testInfo.outputPath("level-320.png") })
   await page.keyboard.press("Escape")
   await fits(page)
+})
+
+test("Reasons, disagreements, revisions and later replies lead back to the actual speakers", async ({
+  page,
+}, testInfo) => {
+  await start(page)
+  await ask(page, "消息入队后没收到回执，要不要立刻重发？")
+  await expect(synthesis(page)).toBeVisible({ timeout: 15000 })
+  const path = `/api/topics/${new URL(page.url()).hash.slice("#topic/".length)}`
+  const response = await page.request.get(path, { headers: { "X-Flume-Client": "1" } })
+  const topic: unknown = await response.json()
+  if (!isTopic(topic)) throw new Error("Invalid discussion fixture")
+  const round = topic.rounds[0]
+  const first = round?.posts[0]
+  const claude = first?.replies.find((r) => r.agent === "claude")
+  const agy = first?.replies.find((r) => r.agent === "agy")
+  const turn = topic.dialogue.find((t) => t.client_id === round?.summary.id)
+  if (!round || !first || !claude || !agy || !turn?.completed_at) throw new Error("Incomplete fixture")
+  claude.text = "网络恢复后直接重发。"
+  agy.text = "入队只说明请求进入队列。回执丢失时，消息可能已经送达。"
+  const revised = {
+    ...claude,
+    id: randomUUID(),
+    text: "原先建议网络恢复后直接重发。现在改为先核对回执，避免重复发送。",
+  }
+  const late = { ...agy, id: randomUUID(), updated_at: turn.completed_at + 2, text: "还要核对消息内容。" }
+  round.posts.push(
+    {
+      ...first,
+      request: { ...first.request, id: randomUUID(), to: "claude", question: "如果只是回执丢了呢？" },
+      replies: [revised],
+    },
+    {
+      ...first,
+      request: { ...first.request, id: randomUUID(), to: "agy", question: "还有哪些例外？" },
+      created_at: late.updated_at,
+      replies: [late],
+    },
+  )
+  turn.answer = [
+    "先查接收方的记录，确认未送达后再重发。",
+    "结论要点",
+    "- 【建议】缺少回执时，先查记录再决定是否重发。",
+    "  依据：队列只能证明收到请求，无法确认消息已经送达。——agy#1：「入队只说明请求进入队列。」",
+    "  分歧：自动重发恢复更快，但可能让对方收到两次。——claude#1：「网络恢复后直接重发。」；agy#1：「回执丢失时，消息可能已经送达。」",
+    "  改判：Claude 考虑到回执可能丢失，撤回了直接重发的建议。——claude#2：「现在改为先核对回执，避免重复发送。」",
+  ].join("\n")
+  await page.route(path, (r) => r.fulfill({ json: topic }))
+  await hit(page, "新讨论")
+  await page.locator(".session-row").filter({ hasText: "消息入队后没收到回执" }).click()
+  await expect(page.locator(".claim .reason")).toHaveCount(3)
+  await hit(page, "总结")
+  const panel = page.getByRole("region", { name: "讨论总结" })
+  await expect(panel.locator(".reason span")).toHaveText(["依据", "分歧", "改判"])
+  await expect(panel.locator(".summary-update")).toContainText("1 条回复未纳入总结")
+  await expect(panel.locator(".reference")).toHaveCount(4)
+  await page.screenshot({ path: testInfo.outputPath("reasons-1440.png"), animations: "disabled" })
+  await hit(page, "查看 Claude 的原话 2")
+  await expect(page.locator(`[data-answer="${claude.id}"] mark[data-focused]`)).toBeInViewport()
+  await expect(page.locator(".restore-claim")).toContainText("分歧")
+  await hit(page, "下一处原话")
+  await expect(page.locator(`[data-answer="${agy.id}"] mark[data-focused]`)).toContainText("回执丢失")
+  await hit(page, "下一处原话")
+  const source = page.locator(`[data-answer="${revised.id}"] mark[data-focused]`)
+  await expect(source).toBeInViewport()
+  await source.click()
+  await expect(page.locator(".quote-card .reason")).toContainText("撤回了直接重发")
+  await page.screenshot({ path: testInfo.outputPath("reasons-quote.png"), animations: "disabled" })
+  await page.keyboard.press("Escape")
+  await hit(page, "回到总结")
+  await panel.locator(".summary-update button").click()
+  await expect(page.locator(`[data-answer="${late.id}"][data-located]`)).toBeInViewport()
+  await hit(page, "回到总结")
+  await page.setViewportSize({ width: 375, height: 812 })
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath("reasons-375.png") })
+  await hit(page, "查看 Claude 的原话 4")
+  await expect(source).toBeInViewport()
+  await hit(page, "回到总结")
+  await expect(button(page, "查看 Claude 的原话 4")).toBeFocused()
 })
 
 test("Every citation focuses the right sentence even if another excerpt is already marked", async ({

@@ -239,12 +239,20 @@
   overflow-wrap: anywhere;
 }
 .summary-notice button,
+.summary-update button,
 .summary-author button {
   color: var(--blue-ink);
-  margin-left: auto;
   padding: 6px 7px;
 }
+.summary-notice button,
+.summary-author button {
+  margin-left: auto;
+}
 .summary-update {
+  display: flex;
+  align-items: center;
+  gap: 2px 6px;
+  flex-wrap: wrap;
   font-size: 13px;
   color: var(--second);
   margin-top: 12px;

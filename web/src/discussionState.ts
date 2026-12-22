@@ -1,5 +1,5 @@
 import type { ChatTurn, Dispatch, Post, Round, Topic, TopicInfo } from "./contract"
-import { type Anchor, haystack, needle, parsePoints, type Status } from "./points"
+import { type Anchor, haystack, needle, parsePoints, type Reason, type Status } from "./points"
 export const phases: Record<Dispatch["status"], string> = {
   collecting: "收集中",
   pending: "待发送",
@@ -100,7 +100,7 @@ export function timeline(topic: Topic) {
       )
         return []
       const round = event.job.round
-      const summary = summaryOf(topic, round, event.turn)
+      const summary = summaryOf(round, event.turn)
       return [
         { round, number: topic.rounds.indexOf(round) + 1, turn: event.turn, newer: event.newer, summary },
       ]
@@ -112,12 +112,13 @@ export function timeline(topic: Topic) {
   for (const { summary, number, turn } of summaries) {
     for (const point of summary.points) {
       const trail = point.citations.flatMap((c) => (c.answer ? [c.key] : []))
-      for (const { answer, key, quote, agent } of point.citations) {
+      for (const { answer, key, quote, agent, reason } of point.citations) {
         if (!answer) continue
         citations.set(key, {
           key,
           agent,
           quote,
+          reason,
           answer,
           status: point.status,
           claim: point.claim,
@@ -142,6 +143,7 @@ export type Reference = {
   key: string
   agent: string
   quote: string
+  reason?: Reason
   answer: string
   status: Status
   claim: string
@@ -152,39 +154,45 @@ export type Reference = {
   trail: string[]
 }
 
-export function summaryOf(topic: Topic, round: Round, turn: ChatTurn) {
+export function summaryOf(round: Round, turn: ChatTurn) {
   const parsed = parsePoints(turn.answer)
   if (!parsed?.points.length) return { body: turn.answer, points: [] }
   const until = turn.completed_at ?? turn.created_at
-  // Only completed public replies available to this synthesis are eligible.
-  // Prefer its own round, then the most recent earlier matching response.
-  const replies = topic.rounds
-    .slice(0, topic.rounds.indexOf(round) + 1)
-    .toReversed()
-    .flatMap((r) =>
-      r.posts
-        .flatMap((p) => p.replies)
-        .filter((r) => r.status === "completed" && r.updated_at <= until)
-        .sort((a, b) => b.updated_at - a.updated_at)
-        .map((r) => ({ agent: r.agent.toLowerCase(), text: haystack(r.text), id: r.id })),
-    )
+  // An objection may repeat an earlier claim verbatim. Never substitute a
+  // different invitation, an earlier round or a later follow-up for its source.
+  const replies = round.posts.flatMap((post, i) =>
+    post.replies
+      .filter((r) => r.status === "completed" && r.updated_at <= until)
+      .map((r) => ({ agent: r.agent.toLowerCase(), text: haystack(r.text), id: r.id, position: i + 1 })),
+  )
   let number = 0
   return {
     body: parsed.body,
-    points: parsed.points.map((point, i) => ({
-      ...point,
-      key: `${turn.id}-p${i}`,
-      citations: point.citations.map(({ agent, quote }, j) => {
-        const exact = needle(quote)
-        const source = exact ? replies.find((r) => r.agent === agent && r.text.includes(exact)) : undefined
+    points: parsed.points.map((point, i) => {
+      const citations = point.citations.map((citation, j) => {
+        const exact = needle(citation.quote)
+        const matches = replies.filter(
+          (r) =>
+            r.agent === citation.agent &&
+            (!citation.position || r.position === citation.position) &&
+            exact &&
+            r.text.includes(exact),
+        )
+        const source = matches.length === 1 ? matches[0] : undefined
         return {
-          agent,
-          quote,
+          ...citation,
           key: `${turn.id}-q${i}-${j}`,
           answer: source?.id,
+          ambiguous: matches.length > 1,
           number: source ? ++number : 0,
         }
-      }),
-    })),
+      })
+      const unsupported = citations.some((c) => !c.answer)
+      const status: Status =
+        unsupported && (point.status === "refuted" || point.status === "conclusion")
+          ? "unverified"
+          : point.status
+      return { claim: point.claim, status, key: `${turn.id}-p${i}`, citations }
+    }),
   }
 }

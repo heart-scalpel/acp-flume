@@ -3,28 +3,51 @@ import type { Element, ElementContent, Root, Text } from "hast"
 // The synthesis prompt in server/desk/discussion.py defines this section.
 // Only the host chooses what matters. The Web merely checks each citation
 // against the public record and never guesses from wording.
-export type Status = "verified" | "unverified" | "refuted" | "disputed"
+export type Status = "conclusion" | "proposal" | "unverified" | "refuted" | "disputed"
 export const statusLabels: Record<Status, string> = {
-  verified: "已核实",
+  conclusion: "结论",
+  proposal: "建议",
   unverified: "未核实",
   refuted: "被推翻",
   disputed: "有分歧",
 }
 const statuses = new Map(Object.entries(statusLabels).map(([status, label]) => [label, status as Status]))
+// A legacy host's assertion of verification isn't a check performed by the desk.
+statuses.set("已核实", "conclusion")
 
-export type Citation = { agent: string; quote: string }
+export type Reason = { label: string; text: string }
+export type Citation = { agent: string; quote: string; position?: number; reason?: Reason }
 export type Point = { status: Status; claim: string; citations: Citation[] }
 
 const MAX_POINTS = 5
 const heading = /^\s*(?:#{1,6}\s*)?(?:\*\*)?结论要点(?:\*\*)?\s*[:：]?\s*$/
-// Split the claim from its sources at the dash before the first `name：「`,
-// so a claim may itself contain dashes.
-const item =
-  /^\s*[-*]\s*(?:\*\*)?【(已核实|未核实|被推翻|有分歧)】(?:\*\*)?\s*(.+?)\s*(?:——|—|--)\s*([A-Za-z][\w.-]{0,63}\s*[:：]\s*「.+)$/
+const item = /^\s*[-*]\s*(?:\*\*)?【([^】]+)】(?:\*\*)?\s*(.+?)\s*$/
+const detail = /^\s*[-*]?\s*(?:\*\*)?(依据|分歧|改判)(?:\*\*)?\s*[:：]\s*(.+)$/
+const sourced = /^(.+?)\s*(?:——|—|--)\s*([A-Za-z][\w.-]{0,63}(?:#\d+)?\s*[:：]\s*「.+)$/
 // A quote ends at the 」 that closes the line or precedes the next source,
 // so the reviewer's own 「」 inside a quote stay part of it.
 const citation =
-  /([A-Za-z][\w.-]{0,63})\s*[:：]\s*「(.{2,400}?)」(?=\s*(?:[；;，,、]?\s*[A-Za-z][\w.-]{0,63}\s*[:：]\s*「|[。.]?\s*$))/gu
+  /([A-Za-z][\w.-]{0,63})(?:#([1-9]\d{0,5}))?\s*[:：]\s*「(.{2,400}?)」(?=\s*(?:[；;，,、]?\s*[A-Za-z][\w.-]{0,63}(?:#\d+)?\s*[:：]\s*「|[。.]?\s*$))/gu
+
+function sources(line: string, label?: string) {
+  const [, text, quotes] = sourced.exec(line) ?? []
+  if (!text || !quotes) return
+  const reason = label ? { label, text } : undefined
+  const citations: Citation[] = []
+  let end = 0
+  for (const match of quotes.matchAll(citation)) {
+    const [, agent, position, quote] = match
+    if (!agent || !quote?.trim() || !/^\s*[；;，,、]?\s*$/.test(quotes.slice(end, match.index))) return
+    citations.push({
+      agent: agent.toLowerCase(),
+      quote: quote.trim(),
+      ...(position && { position: Number(position) }),
+      ...(reason && { reason }),
+    })
+    end = match.index + match[0].length
+  }
+  if (citations.length && /^\s*[。.]?\s*$/.test(quotes.slice(end))) return { text, citations }
+}
 
 /** Return null when the synthesis has no such section, e.g. older answers. */
 export function parsePoints(text: string): { body: string; points: Point[] } | null {
@@ -33,20 +56,36 @@ export function parsePoints(text: string): { body: string; points: Point[] } | n
   if (start < 0) return null
   const points: Point[] = []
   let end = start + 1
-  for (; end < lines.length && points.length < MAX_POINTS; end++) {
+  while (end < lines.length && points.length < MAX_POINTS) {
     const line = lines[end] ?? ""
-    if (!line.trim()) continue
-    const match = item.exec(line)
-    if (!match) break
-    const [, label, claim, sources] = match
+    if (!line.trim()) {
+      end++
+      continue
+    }
+    const [, label, claim] = item.exec(line) ?? []
     const status = label && statuses.get(label)
-    if (!status || !claim || !sources) break
-    const citations = Array.from(sources.matchAll(citation), ([, agent, quote]) => ({
-      agent: (agent ?? "").toLowerCase(),
-      quote: (quote ?? "").trim(),
-    }))
-    if (!citations.length || citations.some((c) => !c.quote)) break
-    points.push({ status, claim, citations })
+    if (!status || !claim) break
+    // Older summaries put all quotes on the claim itself. Keep a malformed
+    // block in the original body instead of attaching it to another claim.
+    const inline = sources(claim)
+    const citations = inline?.citations ?? []
+    let next = end + 1
+    while (next < lines.length) {
+      const row = lines[next] ?? ""
+      if (!row.trim()) {
+        next++
+        continue
+      }
+      const [, kind, value] = detail.exec(row) ?? []
+      if (!kind || !value || citations.some((c) => c.reason?.label === kind)) break
+      const step = sources(value, kind)
+      if (!step) break
+      citations.push(...step.citations)
+      next++
+    }
+    if (!citations.length) break
+    points.push({ status, claim: inline?.text ?? claim, citations })
+    end = next
   }
   if (!points.length) return { body: text, points }
   const body = [lines.slice(0, start), lines.slice(end)]

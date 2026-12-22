@@ -275,7 +275,9 @@ export function Reader({
                     <span>未找到对应原话</span>
                   ) : reference ? (
                     <span className="restore-claim" title={reference.claim}>
-                      <b data-status={reference.status}>{statusLabels[reference.status]}</b>
+                      <b data-status={reference.status}>
+                        {reference.reason?.label ?? statusLabels[reference.status]}
+                      </b>
                       {reference.claim}
                     </span>
                   ) : (

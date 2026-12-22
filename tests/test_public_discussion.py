@@ -38,6 +38,7 @@ def prompts(root: Path, name: str) -> list[str]:
             role, text = text.split("\n\n", 1)
             assert role.startswith(f"ACP Flume 讨论成员：{name}。") and "代写" in role
             assert "能核对的依据" in role and "加粗" not in role
+            assert "双方的关键前提" in role and "改变它的证据" in role
         received.append(text)
     return received
 
@@ -70,6 +71,7 @@ async def test_open_chat_matches_originals_after_a_lost_ack_and_preserves_late_r
         raw = item["text"].encode()
         assert span["end"] == len(raw)
         assert "第二轮简报" in raw[span["start"] :].decode()
+        assert raw[span["start"] :].decode().count('"提问序号":1') == 3
         assert "第二轮简报" not in raw[: span["start"]].decode()
         await publish(web, final, "agy", "晚到的追问")
         late = await wait_topic(
@@ -118,6 +120,13 @@ async def test_same_public_input_no_private_data_no_uninvited_reply(tmp_path: Pa
         assert "120 字内" in summary and "加粗" not in summary
         assert "「结论要点」" in summary and "逐字照抄" in summary and "claude、agy 之一" in summary
         assert "不写「某成员支持或认为」" in summary and "转述成员说过什么不算核实" in summary
+        assert all(label in summary for label in ("依据：", "分歧：", "改判：", "成员名#提问序号", "证据不足写未核实"))
+        records = [
+            json.loads(row["params"]["items"][0]["content"][0]["text"].split("\n", 1)[1])
+            for row in log
+            if row["method"] == "thread/inject_items"
+        ]
+        assert {r["助手"]: r["提问序号"] for r in records if "助手" in r} == {"claude": 1, "agy": 1}
         await publish(web, done, "none", "范围改为只确认清单。引用 @claude", change=True)
         quiet = await wait_topic(web, topic, lambda t: t.rounds[0].posts[-1].notice == "injected")
         note = quiet.rounds[0].posts[-1]
@@ -194,6 +203,9 @@ async def test_delegate_pause_recover_two_real_cross_reviews_and_one_summary(tmp
         assert "主持第 1/2 次互评" in left[1] and "暂停时也能发布" in left[1]
         assert "主持第 2/2 次互评" in left[2] and "claude 的独立意见" in left[2]
         assert [p.stage for p in final.rounds[0].posts if p.stage] == [1, 1, 2, 2]
+        for position, post in enumerate(final.rounds[0].posts, 1):
+            for reply in post.replies:
+                assert f"#{position} {reply.agent}（已收到）" in final.dialogue[-1].question
         await publish(web, final, "agy", "能看到其他成员和综合吗")
         await wait_topic(web, topic, lambda t: t.rounds[0].posts[-1].replies[0].sync == "injected")
         assert len(prompts(tmp_path, "agy")) == 4 and len(prompts(tmp_path, "claude")) == 3

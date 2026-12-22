@@ -80,6 +80,12 @@ export function QuoteCard({
             <b>{statusLabels[reference.status]}</b>
           </header>
           <p>{reference.claim}</p>
+          {reference.reason && (
+            <p className="reason">
+              <span>{reference.reason.label}</span>
+              {reference.reason.text}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -92,7 +98,7 @@ export function QuoteCard({
           </button>
         </section>
       ))}
-      <footer>状态由 Codex 判断，页面只核对了这句原话逐字存在。</footer>
+      <footer>高亮表示找到了原话，判断来自 Codex。</footer>
     </div>
   )
 }

@@ -74,7 +74,10 @@ function Findings({
     <>
       {!!summary.points.length && (
         <section className="points" aria-label="结论要点">
-          <h3>结论要点</h3>
+          <header className="points-heading">
+            <h3>结论要点</h3>
+            <span>Codex 归纳，页面仅核对引文</span>
+          </header>
           {summary.points.map((item) => (
             <div
               className="claim"
@@ -83,19 +86,26 @@ function Findings({
               data-status={item.status}
               data-located={active?.point === item.key ? "" : undefined}
             >
-              <p>
+              <p className="claim-title">
                 <b>{statusLabels[item.status]}</b>
                 {item.claim}
               </p>
               <ul className="sources">
-                {item.citations.map(({ agent, quote, key, answer, number }) => (
+                {item.citations.map(({ agent, quote, key, answer, number, reason, ambiguous }, i) => (
                   <li key={key}>
+                    {reason && reason.label !== item.citations[i - 1]?.reason?.label && (
+                      <p className="reason">
+                        <span>{reason.label}</span>
+                        {reason.text}
+                      </p>
+                    )}
                     {answer ? (
                       <button
                         type="button"
                         className="reference"
                         aria-pressed={active?.anchor?.key === key}
                         aria-label={`查看 ${nameOf(agent)} 的原话 ${number}`}
+                        aria-description={reason && `${reason.label} · ${reason.text}`}
                         onClick={() =>
                           follow({ anchor: { key, quote }, answer, label: `${nameOf(agent)} 的原话` })
                         }
@@ -110,7 +120,7 @@ function Findings({
                         <AgentIcon agent={agent} size={15} />
                         <span className="source-name">{nameOf(agent)}</span>
                         <q>{readable(quote)}</q>
-                        <small>未找到对应原话</small>
+                        <small>{ambiguous ? "多处同文，无法定位" : "未找到对应原话"}</small>
                       </div>
                     )}
                   </li>
@@ -173,9 +183,8 @@ function SummaryBody({ item }: { item: Timeline["summaries"][number] }) {
   const when = turn.completed_at ?? turn.created_at
   const time = timeOf.format(when)
   const day = age(when)
-  const later = round.posts.some(
-    (post) =>
-      post.created_at > when || post.replies.some((r) => r.status === "completed" && r.updated_at > when),
+  const later = round.posts.flatMap((post) =>
+    post.replies.filter((r) => r.status === "completed" && r.updated_at > when),
   )
   return (
     <>
@@ -187,7 +196,22 @@ function SummaryBody({ item }: { item: Timeline["summaries"][number] }) {
           定位原文 <Icon name="openLink" size={15} />
         </button>
       </div>
-      {later && !newer && <p className="summary-update">本轮有新发言，未包含在这份总结中。</p>}
+      {later.length > 0 ? (
+        <div className="summary-update">
+          <span>另有 {later.length} 条回复未纳入总结</span>
+          {later.map((reply) => (
+            <button
+              key={reply.id}
+              type="button"
+              onClick={() => follow({ answer: reply.id, label: `${nameOf(reply.agent)} 的后续回复` })}
+            >
+              {nameOf(reply.agent)} <Icon name="openLink" size={13} />
+            </button>
+          ))}
+        </div>
+      ) : !newer && round.posts.some((p) => p.created_at > when) ? (
+        <p className="summary-update">本轮有新发言，未包含在这份总结中。</p>
+      ) : null}
       <Findings summary={summary} newer={newer} />
       {summary.body && (
         <>

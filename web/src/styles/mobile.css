@@ -158,6 +158,18 @@
     min-height: 40px;
     padding-block: 8px;
   }
+  .sources:has(.reason) :is(.reference, .unmatched) {
+    margin-left: -8px;
+    width: 100%;
+  }
+  .unmatched {
+    flex-wrap: wrap;
+    column-gap: 5px;
+  }
+  .unmatched small {
+    width: 100%;
+    padding-left: 20px;
+  }
   .dock {
     padding-bottom: max(31px, env(safe-area-inset-bottom));
   }
@@ -511,10 +523,6 @@
   .discussion .mast > :is(.highlight-switch, .strength-trigger) {
     padding: 0;
     width: 34px;
-  }
-  .points {
-    padding: 14px;
-    border-left-width: 2px;
   }
   .summary-author {
     gap: 6px;
