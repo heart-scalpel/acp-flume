@@ -152,6 +152,7 @@ export function Conversation(props: Props) {
           footer={editor}
           completed={completed}
           highlights={history?.highlights}
+          citations={history?.citations}
           summary={topic && history && <SummaryView topic={topic} summaries={history.summaries} />}
         >
           {session &&

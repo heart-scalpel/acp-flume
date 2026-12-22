@@ -17,8 +17,14 @@ export type Point = { status: Status; claim: string; citations: Citation[] }
 
 const MAX_POINTS = 5
 const heading = /^\s*(?:#{1,6}\s*)?(?:\*\*)?结论要点(?:\*\*)?\s*[:：]?\s*$/
-const item = /^\s*[-*]\s*【(已核实|未核实|被推翻|有分歧)】\s*(.+?)\s*——\s*(.+?)\s*$/
-const citation = /([A-Za-z][\w.-]{0,63})\s*[:：]\s*「([^「」]{2,240})」/g
+// Split the claim from its sources at the dash before the first `name：「`,
+// so a claim may itself contain dashes.
+const item =
+  /^\s*[-*]\s*(?:\*\*)?【(已核实|未核实|被推翻|有分歧)】(?:\*\*)?\s*(.+?)\s*(?:——|—|--)\s*([A-Za-z][\w.-]{0,63}\s*[:：]\s*「.+)$/
+// A quote ends at the 」 that closes the line or precedes the next source,
+// so the reviewer's own 「」 inside a quote stay part of it.
+const citation =
+  /([A-Za-z][\w.-]{0,63})\s*[:：]\s*「(.{2,400}?)」(?=\s*(?:[；;，,、]?\s*[A-Za-z][\w.-]{0,63}\s*[:：]\s*「|[。.]?\s*$))/gu
 
 /** Return null when the synthesis has no such section, e.g. older answers. */
 export function parsePoints(text: string): { body: string; points: Point[] } | null {
@@ -50,86 +56,144 @@ export function parsePoints(text: string): { body: string; points: Point[] } | n
   return { body, points }
 }
 
-// Markdown markers and line wrapping differ between the raw reply the host
-// read and the rendered page. Compare the remaining characters only.
-const ignored = /[\s*_`]/g
+// The host copies from the raw Markdown it read, while the reader sees the
+// rendered page. Both sides are folded the same way: whitespace and inline
+// Markdown markers are dropped, full-width forms and quotation marks are
+// unified. Nothing else is forgiven, so a changed word still fails to match.
+const dropped = /[\s*_`~|]/u
+const doubleQuotes = /[“”„‟«»「」『』〝〞"]/gu
+const singleQuotes = /[‘’‚‛']/gu
+const edges = /^["'。，、；：！？…,.;:!?]+|["'。，、；：！？…,.;:!?]+$/gu
 
-export function plain(text: string) {
-  return text.replace(ignored, "")
+function fold(char: string) {
+  if (dropped.test(char)) return ""
+  return char
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(doubleQuotes, '"')
+    .replace(singleQuotes, "'")
+    .replace(/[\s*_`~|]/gu, "")
+}
+
+function folded(text: string) {
+  return Array.from(text, fold).join("")
+}
+
+/** Quotes are often copied with inline Markdown. Show the words a reader saw. */
+export function readable(quote: string) {
+  return quote
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/\*\*|__|`/g, "")
+    .trim()
+}
+
+/** The comparable form of a quote. Surrounding punctuation is not evidence. */
+export function needle(quote: string) {
+  const value = folded(quote).replace(edges, "")
+  return value.length >= 2 ? value : ""
+}
+
+/** The comparable form of a raw Markdown reply, as the reader would see it. */
+export function haystack(markdown: string) {
+  const visible = markdown
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/^[ \t]{0,3}(?:>[ \t]?)*(?:#{1,6}[ \t]+|[-*+][ \t]+|\d{1,9}[.)][ \t]+)?/gm, "")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~>])/g, "$1")
+  return folded(visible)
 }
 
 export type Anchor = { key: string; quote: string; focused?: boolean }
 type Run = { start: number; node: Text; parent: Element }
-type Block = { text: string; runs: Run[] }
+type Page = { text: string; runs: Run[] }
 
-function blocks(root: Root) {
-  const result: Block[] = []
-  function walk(node: Element, block?: Block) {
-    if (["script", "style"].includes(node.tagName)) return
-    let current = block
-    if (/^(?:p|li|td|th|pre|h[1-6])$/.test(node.tagName)) {
-      current = { text: "", runs: [] }
-      result.push(current)
-    }
+// The whole rendered answer is one searchable text, matching the raw reply
+// the citation was verified against, even when a quote spans paragraphs.
+function page(root: Root) {
+  const result: Page = { text: "", runs: [] }
+  function walk(node: Root | Element) {
+    if (node.type === "element" && ["script", "style"].includes(node.tagName)) return
     for (const child of node.children) {
-      if (child.type === "element") walk(child, current)
-      else if (current && child.type === "text") {
-        current.runs.push({ start: current.text.length, node: child, parent: node })
-        current.text += child.value
+      if (child.type === "element") walk(child)
+      else if (child.type === "text" && node.type === "element") {
+        result.runs.push({ start: result.text.length, node: child, parent: node })
+        result.text += child.value
       }
     }
   }
-  for (const child of root.children) if (child.type === "element") walk(child)
+  walk(root)
   return result
 }
 
-function find(block: Block, quote: string) {
-  const offsets: number[] = []
-  let compact = ""
-  for (let index = 0; index < block.text.length; index++) {
-    const char = block.text.charAt(index)
-    if (plain(char)) {
-      compact += char
-      offsets.push(index)
+type Index = { text: string; starts: number[]; ends: number[] }
+
+function index(text: string): Index {
+  const result: Index = { text: "", starts: [], ends: [] }
+  let offset = 0
+  for (const char of text) {
+    const value = fold(char)
+    for (let i = 0; i < value.length; i++) {
+      result.starts.push(offset)
+      result.ends.push(offset + char.length)
     }
+    result.text += value
+    offset += char.length
   }
-  const at = compact.indexOf(quote)
-  const start = offsets[at]
-  const last = offsets[at + quote.length - 1]
-  return at < 0 || start === undefined || last === undefined ? null : { start, end: last + 1 }
+  return result
 }
 
-type Hit = Anchor & { start: number; end: number }
+function locate(at: Index, target: string) {
+  const found = at.text.indexOf(target)
+  const start = at.starts[found]
+  const end = at.ends[found + target.length - 1]
+  return found < 0 || start === undefined || end === undefined ? null : { start, end }
+}
+
+type Hit = { keys: string[]; focused: boolean; start: number; end: number }
 
 // Split each original text node only once. A clicked citation takes precedence
 // over passive highlights, even when two summaries quote overlapping text.
-function wrap(block: Block, hits: Hit[]) {
-  for (const { start: offset, node, parent } of block.runs) {
+// Every quote is one keyboard stop, however many nodes it spans.
+function wrap(text: Page, hits: Hit[]) {
+  const reachable = new Set<Hit>()
+  for (const { start: offset, node, parent } of text.runs) {
     const end = offset + node.value.length
     const matches = hits.filter((h) => h.start < end && h.end > offset)
-    if (!matches.length) continue
-    const edges = new Set([offset, end])
+    // Whitespace between blocks, e.g. inside a list, cannot hold a mark.
+    if (!matches.length || !node.value.trim()) continue
+    const cuts = new Set([offset, end])
     for (const h of matches) {
-      edges.add(Math.max(offset, h.start))
-      edges.add(Math.min(end, h.end))
+      cuts.add(Math.max(offset, h.start))
+      cuts.add(Math.min(end, h.end))
     }
     const parts: ElementContent[] = []
     let start = offset
-    for (const stop of [...edges].sort((a, b) => a - b)) {
+    for (const stop of [...cuts].sort((a, b) => a - b)) {
       if (start === stop) continue
-      const hit = matches.find((h) => h.start <= start && start < h.end)
+      // Overlapping quotes share the overlap, so it leads to every conclusion.
+      const covering = matches
+        .filter((h) => h.start <= start && start < h.end)
+        .sort((a, b) => Number(b.focused) - Number(a.focused))
+      const hit = covering[0]
       const value = node.value.slice(start - offset, stop - offset)
       const prior = parts.at(-1)
+      const keys = [...new Set(covering.flatMap((h) => h.keys))].join(" ")
       if (!hit) parts.push({ type: "text", value })
-      else if (prior?.type === "element" && prior.properties.dataQuote === hit.key) {
+      else if (prior?.type === "element" && prior.properties.dataQuote === keys) {
         prior.children.push({ type: "text", value })
       } else {
         parts.push({
           type: "element",
           tagName: "mark",
-          properties: hit.focused ? { dataQuote: hit.key, dataFocused: "true" } : { dataQuote: hit.key },
+          properties: {
+            dataQuote: keys,
+            ...(hit.focused ? { dataFocused: "true" } : {}),
+            tabIndex: covering.every((h) => reachable.has(h)) ? -1 : 0,
+            role: "button",
+            ariaHaspopup: "dialog",
+          },
           children: [{ type: "text", value }],
         })
+        for (const h of covering) reachable.add(h)
       }
       start = stop
     }
@@ -137,24 +201,26 @@ function wrap(block: Block, hits: Hit[]) {
   }
 }
 
+/** Mark each quote once. Citations of the same words share one mark. */
 export function markQuotes({ anchors }: { anchors: Anchor[] }) {
   return (tree: Root) => {
-    const content = blocks(tree)
-    const hits = new Map<Block, Hit[]>()
-    const seen = new Set<string>()
+    const text = page(tree)
+    const at = index(text.text)
+    const groups = new Map<string, Hit | null>()
     for (const anchor of anchors) {
-      const target = plain(anchor.quote)
-      if (!target || seen.has(target)) continue
-      seen.add(target)
-      for (const block of content) {
-        const range = find(block, target)
-        if (!range) continue
-        const list = hits.get(block) ?? []
-        list.push({ ...anchor, ...range })
-        hits.set(block, list)
-        break
+      const target = needle(anchor.quote)
+      if (!target) continue
+      if (!groups.has(target)) {
+        const range = locate(at, target)
+        groups.set(target, range && { keys: [], focused: false, ...range })
       }
+      const hit = groups.get(target)
+      if (!hit) continue
+      if (anchor.focused) hit.keys.unshift(anchor.key)
+      else if (!hit.keys.includes(anchor.key)) hit.keys.push(anchor.key)
+      hit.focused ||= !!anchor.focused
     }
-    for (const [block, ranges] of hits) wrap(block, ranges)
+    const hits = [...groups.values()].filter((hit): hit is Hit => !!hit)
+    if (hits.length) wrap(text, hits)
   }
 }

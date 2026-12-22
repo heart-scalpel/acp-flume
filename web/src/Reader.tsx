@@ -7,10 +7,13 @@ import {
   useRef,
   useState,
 } from "react"
-import type { Anchor } from "./points"
-import { Icon, Tool } from "./ui"
+import type { Reference } from "./discussionState"
+import { type Anchor, statusLabels } from "./points"
+import { type Opened, QuoteCard } from "./QuoteCard"
+import { Icon, nameOf, Tool } from "./ui"
 
-export type Target = { answer: string; label: string; anchor?: Anchor }
+/** `point` locates one conclusion inside the answer, `anchor` one quote. */
+export type Target = { answer: string; label: string; anchor?: Anchor; point?: string }
 type Visit = { target: Target; seen: Set<string>; restore: () => void }
 const Reading = createContext<{
   active?: Target
@@ -18,6 +21,14 @@ const Reading = createContext<{
   follow: (target: Target) => void
   finish: () => void
 } | null>(null)
+
+export function citationTarget(reference: Reference): Target {
+  return {
+    answer: reference.answer,
+    anchor: { key: reference.key, quote: reference.quote },
+    label: `${nameOf(reference.agent)} 的原话`,
+  }
+}
 
 export function useReading() {
   const controls = useContext(Reading)
@@ -56,6 +67,7 @@ export function Reader({
   footer,
   completed,
   highlights,
+  citations,
   summary,
   bar,
 }: {
@@ -63,6 +75,7 @@ export function Reader({
   footer: ReactNode
   completed: string[]
   highlights?: Map<string, Anchor[]>
+  citations?: Map<string, Reference>
   summary?: ReactNode
   bar: (views?: ReactNode) => ReactNode
 }) {
@@ -75,6 +88,7 @@ export function Reader({
   const [visit, setVisit] = useState<Visit>()
   const [missing, setMissing] = useState(false)
   const [atEnd, setAtEnd] = useState(true)
+  const [opened, setOpened] = useState<Opened>()
   const reviewing = overview && !visit
   const arrivals = visit ? completed.filter((id) => !visit.seen.has(id)) : []
   function follow(target: Target) {
@@ -82,6 +96,37 @@ export function Reader({
     if (!view) return
     setMissing(false)
     setVisit({ target, seen: visit?.seen ?? new Set(completed), restore: visit?.restore ?? bookmark(view) })
+  }
+  // Highlights are plain text until asked: a click or Enter on one shows the
+  // conclusions that cite it. Selecting text to quote it never opens the card.
+  useEffect(() => {
+    const view = viewport.current
+    if (!view) return
+    function inspect(event: MouseEvent | KeyboardEvent) {
+      if (!(event.target instanceof Element)) return
+      const mark = event.target.closest<HTMLElement>(".prose mark[data-quote]")
+      if (!mark) return
+      const keyboard = event instanceof KeyboardEvent
+      if (keyboard && event.key !== "Enter" && event.key !== " ") return
+      if (!keyboard && window.getSelection()?.type === "Range") return
+      const keys = (mark.dataset.quote ?? "").split(" ").filter((key) => citations?.has(key))
+      if (!keys.length) return
+      event.preventDefault()
+      setOpened({ keys, mark, keyboard })
+    }
+    view.addEventListener("click", inspect)
+    view.addEventListener("keydown", inspect)
+    return () => {
+      view.removeEventListener("click", inspect)
+      view.removeEventListener("keydown", inspect)
+    }
+  }, [citations])
+  const reference = visit?.target.anchor && citations?.get(visit.target.anchor.key)
+  const trail = reference?.trail ?? []
+  const step = reference ? trail.indexOf(reference.key) : -1
+  function move(by: number) {
+    const next = citations?.get(trail[(step + by + trail.length) % trail.length] ?? "")
+    if (next) follow(citationTarget(next))
   }
   function back() {
     restore.current = visit?.restore ?? null
@@ -132,15 +177,23 @@ export function Reader({
     const view = viewport.current
     if (!view) return
     if (visit) {
-      const { anchor, answer: id } = visit.target
+      const { anchor, point, answer: id } = visit.target
       const block = answer(view, id)
-      const target = anchor ? block?.querySelector(`mark[data-quote="${CSS.escape(anchor.key)}"]`) : block
+      const target = anchor
+        ? block?.querySelector(`.prose mark[data-quote~="${CSS.escape(anchor.key)}"]`)
+        : point
+          ? block?.querySelector(`[data-point="${CSS.escape(point)}"]`)
+          : block
       if (!target) {
         setMissing(true)
         return
       }
       if (overview) block?.focus({ preventScroll: true })
-      target.scrollIntoView({ block: anchor ? "center" : "start", inline: "nearest", behavior: "instant" })
+      target.scrollIntoView({
+        block: anchor || point ? "center" : "start",
+        inline: "nearest",
+        behavior: "instant",
+      })
     } else if (restore.current) {
       restore.current()
       restore.current = null
@@ -218,7 +271,25 @@ export function Reader({
             <footer className="dock">
               {visit ? (
                 <div className="restore" role="status">
-                  <span>{missing ? "未找到对应原话" : visit.target.label}</span>
+                  {missing ? (
+                    <span>未找到对应原话</span>
+                  ) : reference ? (
+                    <span className="restore-claim" title={reference.claim}>
+                      <b data-status={reference.status}>{statusLabels[reference.status]}</b>
+                      {reference.claim}
+                    </span>
+                  ) : (
+                    <span>{visit.target.label}</span>
+                  )}
+                  {!missing && trail.length > 1 && (
+                    <span className="trail">
+                      <Tool name="up" label="上一处原话" size={15} onClick={() => move(-1)} />
+                      <span>
+                        {nameOf(reference?.agent ?? "")} {step + 1}/{trail.length}
+                      </span>
+                      <Tool name="down" label="下一处原话" size={15} onClick={() => move(1)} />
+                    </span>
+                  )}
                   {arrivals.length > 0 && (
                     <button type="button" onClick={latest}>
                       {arrivals.length} 条新回复
@@ -226,7 +297,7 @@ export function Reader({
                   )}
                   <button type="button" onClick={back}>
                     <Icon name="restore" size={15} />
-                    {overview ? "回到总结" : "回到结论"}
+                    {overview ? "回到总结" : visit.target.point ? "回到原文" : "回到结论"}
                   </button>
                 </div>
               ) : (
@@ -235,6 +306,14 @@ export function Reader({
               {footer}
             </footer>
           </div>
+          <QuoteCard
+            opened={opened}
+            citations={citations}
+            close={() => setOpened(undefined)}
+            open={(found) =>
+              follow({ answer: found.summary, point: found.point, label: `第 ${found.round} 轮结论` })
+            }
+          />
           {overview && (
             <section className="summary-reader" aria-label="讨论总结" inert={!reviewing}>
               {summary}

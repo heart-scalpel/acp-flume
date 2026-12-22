@@ -153,17 +153,10 @@
     font-size: 20px;
     margin: 3px 0 5px;
   }
-  .reference {
-    width: 26px;
-  }
-  .reference:after {
-    position: absolute;
-    inset: -5px -3px;
-    content: "";
-  }
-  .reference span {
-    width: 19px;
-    height: 19px;
+  .reference,
+  .unmatched {
+    min-height: 40px;
+    padding-block: 8px;
   }
   .dock {
     padding-bottom: max(31px, env(safe-area-inset-bottom));

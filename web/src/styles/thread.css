@@ -132,11 +132,44 @@
   color: inherit;
   box-shadow: 0 2px 0 var(--mark);
   box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.prose mark[data-quote] {
+  cursor: pointer;
+  transition:
+    background 0.16s,
+    box-shadow 0.16s;
+}
+.prose mark[data-quote]:hover {
+  background: var(--focus);
+  box-shadow: 0 2px 0 var(--focus);
+}
+.prose mark[data-quote]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .prose mark[data-focused] {
   background: var(--focus);
   color: var(--ink);
   box-shadow: 0 2px 0 var(--accent);
+  animation: arrive 1.6s var(--easing);
+}
+@keyframes arrive {
+  0%,
+  35% {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+  }
+  100% {
+    outline: 3px solid transparent;
+    outline-offset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prose mark[data-focused],
+  .claim[data-located] {
+    animation: none;
+  }
 }
 blockquote {
   border-left: 2px solid var(--line);
@@ -176,6 +209,11 @@ blockquote {
   line-height: 1.5;
   font-weight: 620;
 }
+.claim {
+  display: grid;
+  gap: 6px;
+  border-radius: 8px;
+}
 .claim b {
   font-size: 12px;
   letter-spacing: 0;
@@ -188,38 +226,81 @@ blockquote {
   margin-right: 9px;
   white-space: nowrap;
 }
-.reference {
-  width: 24px;
-  height: 24px;
-  vertical-align: 3px;
-  position: relative;
-}
-.reference span {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--paper);
+:is(.claim, .quote-claim, .restore-claim) b[data-status="verified"],
+:is(.claim, .quote-claim)[data-status="verified"] b {
   color: var(--blue-ink);
-  font-size: 11px;
-  line-height: 1;
-  font-weight: 570;
 }
-.reference:is(:hover, [aria-pressed="true"]) {
-  background: transparent;
+:is(.claim, .quote-claim, .restore-claim) b[data-status="refuted"],
+:is(.claim, .quote-claim)[data-status="refuted"] b {
+  color: var(--danger);
 }
-.reference:where(:hover, [aria-pressed="true"]) span {
-  color: var(--paper);
-  background: var(--accent);
+.claim[data-located] {
+  animation: arrive 1.6s var(--easing);
 }
+.sources {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reference,
 .unmatched {
-  display: inline;
-  cursor: pointer;
-  vertical-align: 1px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  margin-left: -8px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  text-align: left;
+  color: var(--second);
+}
+:is(.reference, .unmatched) .agent-logo,
+:is(.reference, .unmatched) .ic {
+  margin-top: 3px;
+}
+.source-name {
+  flex: none;
+  font-weight: 540;
+  color: var(--ink);
+}
+.reference q,
+.unmatched q {
+  min-width: 0;
+  flex: 1;
+  quotes: "「" "」";
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.reference > .ic:last-child {
+  color: var(--inactive);
+}
+.reference:hover {
+  background: var(--paper);
+}
+.reference:hover > .ic:last-child,
+.reference[aria-pressed="true"] > .ic:last-child {
+  color: var(--accent);
+}
+.reference[aria-pressed="true"] {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.unmatched q {
+  color: var(--muted);
+}
+.unmatched small {
+  flex: none;
   font-size: 12px;
   color: var(--danger);
-  margin-left: 7px;
+  margin-top: 1px;
 }
 .followup {
   margin: 32px 0 0 auto;

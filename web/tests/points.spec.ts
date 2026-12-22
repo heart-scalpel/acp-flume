@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import Prose from "../src/Prose"
-import { parsePoints } from "../src/points"
+import { haystack, needle, parsePoints, readable } from "../src/points"
 
 function render(text: string, anchors: { key: string; quote: string }[]) {
   return renderToStaticMarkup(createElement(Prose, { text, anchors }))
@@ -50,10 +50,14 @@ test("Overlapping citations keep the focused quote addressable without nesting m
       ],
     }),
   )
-  expect(html).toContain('<mark data-quote="target" data-focused="true">草稿再发送</mark>')
-  expect(html).toContain('<mark data-quote="prior">先保留</mark>')
-  expect(html).toContain('<mark data-quote="end">保留原话</mark>')
-  expect(html).not.toContain("same")
+  const marks = [...html.matchAll(/<mark data-quote="([^"]+)"( data-focused="true")?[^>]*>([^<]*)<\/mark>/g)]
+  expect(marks.map(([, keys, focused, text]) => [keys, !!focused, text])).toEqual([
+    ["prior", false, "先保留"],
+    ["target same prior", true, "草稿"],
+    ["target same", true, "再发送"],
+    ["end", false, "保留原话"],
+  ])
+  expect(html.match(/tabindex="0"/g)).toHaveLength(3)
 })
 
 test("A citation is marked only where its exact words appear, across Markdown", () => {
@@ -68,10 +72,59 @@ test("A citation is marked only where its exact words appear, across Markdown", 
       { key: "q1-0", quote: "原文里没有这句话" },
     ],
   )
-  const marked = [...html.matchAll(/<mark data-quote="q0-0">([^<]*)<\/mark>/g)].map((m) => m[1]).join("")
+  const marked = [...html.matchAll(/<mark data-quote="q0-0"[^>]*>([^<]*)<\/mark>/g)].map((m) => m[1]).join("")
   expect(marked).toBe("把草稿保存在本机，联网后再点发送")
-  expect(html).toContain('<code><mark data-quote="q0-0">本机</mark></code>')
+  expect(html).toMatch(/<code><mark data-quote="q0-0"[^>]*tabindex="-1"[^>]*>本机<\/mark><\/code>/)
   expect(html).not.toContain("q1-0")
   expect(html.match(/<p>/g)).toHaveLength(3)
   expect(render("断网时也可能重复发送。", [])).not.toContain("<mark")
+})
+
+test("Reviewer 「」 inside a quote, loose dashes and bold labels still parse", () => {
+  const text = [
+    "正文。",
+    "结论要点",
+    "- **【已核实】** 恢复只读 INDEX — 和 inbox（对照了仓库）——claude：「只需要读 INDEX 和 inbox。如果某条「在用」超过 60 天」；agy：「保留失败实验」。",
+    "- 【未核实】上限改为 6.4 万字符--agy：「上限 64,000」",
+  ].join("\n")
+  const points = parsePoints(text)?.points
+  expect(points).toHaveLength(2)
+  expect(points?.[0]?.claim).toBe("恢复只读 INDEX — 和 inbox（对照了仓库）")
+  expect(points?.[0]?.citations).toEqual([
+    { agent: "claude", quote: "只需要读 INDEX 和 inbox。如果某条「在用」超过 60 天" },
+    { agent: "agy", quote: "保留失败实验" },
+  ])
+  expect(points?.[1]?.citations).toEqual([{ agent: "agy", quote: "上限 64,000" }])
+})
+
+test("Folding forgives typography and Markdown, never changed words", () => {
+  const reply = [
+    "## 结论",
+    "- 默认上限：**96,000** 字符，见 [配置](https://example.org/x)。",
+    "> 他说“先原画再拆动作”，Claude 同意。",
+    "1. 第一条",
+    "2. 第二条",
+  ].join("\n")
+  const source = haystack(reply)
+  for (const quote of [
+    "默认上限:96,000 字符，见配置。",
+    "他说「先原画再拆动作」，claude 同意",
+    "第一条第二条",
+    "结论默认上限",
+  ])
+    expect(source, quote).toContain(needle(quote))
+  for (const quote of ["默认上限：64,000 字符", "他说先画再拆动作", "第一条，第二条"])
+    expect(source, quote).not.toContain(needle(quote))
+  expect(needle("。」")).toBe("")
+  expect(readable("但**反对**立正，见 [C 图](https://x) 与 `paw()`")).toBe("但反对立正，见 C 图 与 paw()")
+  expect(readable("面积 2*3 与 a_b")).toBe("面积 2*3 与 a_b")
+})
+
+test("A quote spanning list items is highlighted where the reader sees it", () => {
+  const html = render("前言\n\n- 第一条要点\n- 第二条要点\n\n结尾", [
+    { key: "k", quote: "第一条要点第二条要点。" },
+  ])
+  const marked = [...html.matchAll(/<mark data-quote="k"[^>]*>([^<]*)<\/mark>/g)].map((m) => m[1])
+  expect(marked).toEqual(["第一条要点", "第二条要点"])
+  expect(html.match(/tabindex="0"/g)).toHaveLength(1)
 })

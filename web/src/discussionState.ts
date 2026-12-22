@@ -1,5 +1,5 @@
 import type { ChatTurn, Dispatch, Post, Round, Topic, TopicInfo } from "./contract"
-import { type Anchor, parsePoints, plain } from "./points"
+import { type Anchor, haystack, needle, parsePoints, type Status } from "./points"
 export const phases: Record<Dispatch["status"], string> = {
   collecting: "收集中",
   pending: "待发送",
@@ -107,21 +107,50 @@ export function timeline(topic: Topic) {
     })
     .sort((a, b) => b.number - a.number)
   const highlights = new Map<string, Anchor[]>()
+  const citations = new Map<string, Reference>()
   const byTurn = new Map(summaries.map((item) => [item.turn.id, item]))
-  for (const { summary } of summaries) {
+  for (const { summary, number, turn } of summaries) {
     for (const point of summary.points) {
-      for (const { answer, key, quote } of point.citations) {
+      const trail = point.citations.flatMap((c) => (c.answer ? [c.key] : []))
+      for (const { answer, key, quote, agent } of point.citations) {
         if (!answer) continue
+        citations.set(key, {
+          key,
+          agent,
+          quote,
+          answer,
+          status: point.status,
+          claim: point.claim,
+          point: point.key,
+          summary: turn.id,
+          round: number,
+          trail,
+        })
         const anchors = highlights.get(answer) ?? []
         anchors.push({ key, quote })
         highlights.set(answer, anchors)
       }
     }
   }
-  return { events, queued, scope, summaries, byTurn, highlights }
+  return { events, queued, scope, summaries, byTurn, highlights, citations }
 }
 
 export type Timeline = ReturnType<typeof timeline>
+
+/** A matched citation, with the conclusion it supports. */
+export type Reference = {
+  key: string
+  agent: string
+  quote: string
+  answer: string
+  status: Status
+  claim: string
+  point: string
+  summary: string
+  round: number
+  /** Matched citations of the same conclusion, in the host's order. */
+  trail: string[]
+}
 
 export function summaryOf(topic: Topic, round: Round, turn: ChatTurn) {
   const parsed = parsePoints(turn.answer)
@@ -137,7 +166,7 @@ export function summaryOf(topic: Topic, round: Round, turn: ChatTurn) {
         .flatMap((p) => p.replies)
         .filter((r) => r.status === "completed" && r.updated_at <= until)
         .sort((a, b) => b.updated_at - a.updated_at)
-        .map((r) => ({ agent: r.agent.toLowerCase(), text: plain(r.text), id: r.id })),
+        .map((r) => ({ agent: r.agent.toLowerCase(), text: haystack(r.text), id: r.id })),
     )
   let number = 0
   return {
@@ -146,7 +175,7 @@ export function summaryOf(topic: Topic, round: Round, turn: ChatTurn) {
       ...point,
       key: `${turn.id}-p${i}`,
       citations: point.citations.map(({ agent, quote }, j) => {
-        const exact = plain(quote)
+        const exact = needle(quote)
         const source = exact ? replies.find((r) => r.agent === agent && r.text.includes(exact)) : undefined
         return {
           agent,

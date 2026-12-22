@@ -412,6 +412,8 @@ test("Live review, interjection, quote, reading evidence and revision stay on th
     timeout: 10000,
   })
   await expect(synthesis(page)).toHaveCount(1)
+  // Selecting the excerpt scrolled the reader up, so new replies do not move it.
+  await hit(page, "滚动到最新消息")
   await expect(page.locator(".voices .answer").last()).toBeInViewport()
   const menu = await responseMenu(page, -1)
   await menu.getByRole("button", { name: /回答依据/ }).click()
@@ -517,10 +519,9 @@ test("Inline findings verify exact sources and surface a later Codex answer on d
   await expect(findings.first().locator("b")).toHaveText("已核实")
   await expect(findings.nth(1).locator("b")).toHaveText("有分歧")
   await expect(points.locator(".unmatched")).toHaveCount(1)
-  await expect(points.locator(".unmatched summary")).toHaveText("未找到对应原话")
-  await points.locator(".unmatched summary").click()
-  await expect(points.getByText(/这句话不在任何原文里/)).toBeVisible()
-  await points.locator(".unmatched summary").click()
+  await expect(points.locator(".unmatched small")).toHaveText("未找到对应原话")
+  await expect(points.locator(".unmatched q")).toHaveText("这句话不在任何原文里")
+  await expect(points.locator(".reference").first()).toContainText("claude 的独立意见")
   await expect(page.locator(".brief-stale")).toHaveCount(0)
   const claude = page
     .getByRole("article")
@@ -1112,8 +1113,11 @@ test("Every citation focuses the right sentence even if another excerpt is alrea
   const summary = topic.dialogue.find((t) => t.client_id === round?.summary.id)
   if (!reply || !summary) throw new Error("Incomplete fixture")
   reply.text = `第一句说明。\n\n${"跟进情况。\n\n".repeat(50)}最后一句原话。`
-  summary.answer =
-    "结论要点\n- 【未核实】第一条。——claude：「第一句说明」\n- 【有分歧】另一条。——claude：「最后一句原话」"
+  summary.answer = [
+    "结论要点",
+    "- 【未核实】第一条。——claude：「第一句说明」",
+    "- 【有分歧】另一条。——claude：「最后一句原话。」；claude：「第一句说明。」",
+  ].join("\n")
   await page.route(path, (r) => r.fulfill({ json: topic }))
   await hit(page, "新讨论")
   const loaded = page.waitForResponse(path)
@@ -1125,9 +1129,38 @@ test("Every citation focuses the right sentence even if another excerpt is alrea
   await expect(active).toHaveText("最后一句原话")
   await expect(active).toBeInViewport()
   await expect(page.locator(".prose mark").first()).not.toBeInViewport()
+  const dock = page.locator(".restore")
+  await expect(dock.locator(".restore-claim")).toHaveText("有分歧另一条。")
+  await expect(dock.locator(".trail")).toContainText("Claude 1/2")
+  await hit(page, "下一处原话")
+  await expect(active).toHaveText("第一句说明")
+  await expect(active).toBeInViewport()
+  await expect(dock.locator(".trail")).toContainText("Claude 2/2")
+  await hit(page, "下一处原话")
+  await expect(active).toHaveText("最后一句原话")
   await hit(page, "回到结论")
   await expect(active).toHaveCount(0)
   await expect(page.locator(".prose mark")).toHaveCount(2)
+
+  // A passive highlight explains itself and leads back to every conclusion citing it.
+  const shared = page.locator(".prose mark", { hasText: "第一句说明" })
+  await shared.scrollIntoViewIfNeeded()
+  await shared.click()
+  const card = page.getByRole("dialog", { name: "引用 Claude 这句原话的结论" })
+  await expect(card.locator(".quote-claim")).toHaveText([/未核实第一条。/, /有分歧另一条。/])
+  await card.getByRole("button", { name: "查看结论" }).nth(1).click()
+  await expect(card).toHaveCount(0)
+  const located = page.locator(".claim[data-located]")
+  await expect(located).toContainText("另一条。")
+  await expect(located).toBeInViewport()
+  await hit(page, "回到原文")
+  await expect(shared).toBeInViewport()
+  await shared.focus()
+  await page.keyboard.press("Enter")
+  await expect(card.getByRole("button", { name: "查看结论" }).first()).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(card).toHaveCount(0)
+  await expect(shared).toBeFocused()
   await hit(page, "原文高亮")
   await expect(page.locator(".prose mark")).toHaveCount(0)
   await hit(page, "总结")

@@ -2,7 +2,7 @@ import { useState } from "react"
 import type { ChatTurn, HostCommand, Note, Post, Reply, Round, Topic } from "./contract"
 import { hostState, phases, type Timeline, topicBusy, topicState } from "./discussionState"
 import Prose from "./Prose"
-import { statusLabels } from "./points"
+import { readable, statusLabels } from "./points"
 import { useReading } from "./Reader"
 import { ReadingDetails } from "./ReadingDetails"
 import { Answer, CodexLink, Question, type Quote } from "./Transcript"
@@ -76,33 +76,46 @@ function Findings({
         <section className="points" aria-label="结论要点">
           <h3>结论要点</h3>
           {summary.points.map((item) => (
-            <div className="claim" key={item.key}>
-              <b>{statusLabels[item.status]}</b>
-              {item.claim}
-              {item.citations.map(({ agent, quote, key, answer, number }) =>
-                answer ? (
-                  <button
-                    type="button"
-                    key={key}
-                    className="reference"
-                    aria-pressed={active?.anchor?.key === key}
-                    aria-label={`查看 ${nameOf(agent)} 的原话 ${number}`}
-                    title={`${nameOf(agent)}「${quote}」`}
-                    onClick={() =>
-                      follow({ anchor: { key, quote }, answer, label: `${nameOf(agent)} 的原话` })
-                    }
-                  >
-                    <span>{number}</span>
-                  </button>
-                ) : (
-                  <details className="unmatched" key={key}>
-                    <summary>未找到对应原话</summary>
-                    <span>
-                      {nameOf(agent)}「{quote}」
-                    </span>
-                  </details>
-                ),
-              )}
+            <div
+              className="claim"
+              key={item.key}
+              data-point={item.key}
+              data-status={item.status}
+              data-located={active?.point === item.key ? "" : undefined}
+            >
+              <p>
+                <b>{statusLabels[item.status]}</b>
+                {item.claim}
+              </p>
+              <ul className="sources">
+                {item.citations.map(({ agent, quote, key, answer, number }) => (
+                  <li key={key}>
+                    {answer ? (
+                      <button
+                        type="button"
+                        className="reference"
+                        aria-pressed={active?.anchor?.key === key}
+                        aria-label={`查看 ${nameOf(agent)} 的原话 ${number}`}
+                        onClick={() =>
+                          follow({ anchor: { key, quote }, answer, label: `${nameOf(agent)} 的原话` })
+                        }
+                      >
+                        <AgentIcon agent={agent} size={15} />
+                        <span className="source-name">{nameOf(agent)}</span>
+                        <q>{readable(quote)}</q>
+                        <Icon name="right" size={14} />
+                      </button>
+                    ) : (
+                      <div className="unmatched">
+                        <AgentIcon agent={agent} size={15} />
+                        <span className="source-name">{nameOf(agent)}</span>
+                        <q>{readable(quote)}</q>
+                        <small>未找到对应原话</small>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
           ))}
         </section>
