@@ -155,12 +155,15 @@
   }
   .reference,
   .unmatched {
-    min-height: 40px;
+    min-height: 44px;
     padding-block: 8px;
   }
-  .sources:has(.reason) :is(.reference, .unmatched) {
-    margin-left: -8px;
-    width: 100%;
+  .points-heading {
+    font-size: 12px;
+  }
+  .reference q,
+  .unmatched q {
+    -webkit-line-clamp: 3;
   }
   .unmatched {
     flex-wrap: wrap;
@@ -200,13 +203,29 @@
   }
   .people button {
     padding: 0 8px;
-    font-size: 12px;
+    font-size: 13px;
     gap: 5px;
-    height: 36px;
+    height: 40px;
   }
   .start h1 {
-    font-size: 27px;
-    margin-bottom: 24px;
+    font-size: 25px;
+    margin-bottom: 20px;
+  }
+  .start-guide {
+    margin-bottom: 20px;
+    font-size: 14px;
+  }
+  .start-options {
+    gap: 0 4px;
+    padding-top: 3px;
+    font-size: 13px;
+  }
+  .review-option,
+  .start-options .route-badge {
+    min-height: 42px;
+  }
+  .starter textarea::placeholder {
+    font-size: 16px;
   }
   .start {
     width: var(--width);
@@ -278,15 +297,23 @@
     padding-top: 20px;
   }
   .start h1 {
-    font-size: 25px;
+    font-size: 24px;
   }
   .people {
     flex-basis: 100%;
-    gap: 5px;
+    gap: 4px;
   }
   .people button {
     flex: auto;
-    padding-inline: 5px;
+    padding-inline: 3px;
+    gap: 3px;
+  }
+  .people .agent-logo {
+    width: 16px;
+    height: 16px;
+  }
+  .people button .ic {
+    width: 12px;
   }
   .starter textarea {
     flex-basis: calc(100% - 88px);
@@ -316,6 +343,10 @@
     gap: 7px;
     padding-inline: 9px;
   }
+  .starter .typing {
+    padding: 14px 10px 11px;
+    row-gap: 13px;
+  }
   .typing textarea {
     padding: 0 2px;
   }
@@ -336,6 +367,23 @@
   }
   .restore {
     gap: 2px;
+  }
+  .restore .restore-claim {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .restore:has(.trail) {
+    flex-wrap: wrap;
+  }
+  .restore:has(.trail) .restore-claim {
+    flex-basis: 100%;
+  }
+  .restore .trail {
+    margin-left: 0;
+    max-width: 100%;
   }
   .restore button {
     padding-inline: 6px;
@@ -366,9 +414,7 @@
     padding-inline: 16px;
   }
   .people button {
-    font-size: 11.5px;
-    gap: 3px;
-    padding-inline: 3px;
+    font-size: 12px;
   }
   .people button .ic {
     width: 11px;
@@ -376,6 +422,13 @@
   .people .agent-logo {
     width: 15px;
     height: 15px;
+  }
+  .people .direct .agent-logo {
+    display: none;
+  }
+  .mast:has(.view-switch) .switch-room .ic,
+  .highlight-verb {
+    display: none;
   }
   .people {
     gap: 3px;
@@ -390,9 +443,6 @@
   }
   .typing {
     gap: 4px;
-  }
-  .typing textarea::placeholder {
-    font-size: 13px;
   }
   .options {
     min-width: 210px;
@@ -411,10 +461,6 @@
   }
   .relay {
     padding-inline: 4px;
-  }
-  .start .who-caption {
-    gap: 4px;
-    font-size: 11px;
   }
 }
 @media (max-height: 555px) {
@@ -501,28 +547,35 @@
     padding-top: 24px;
   }
 }
-@media (max-width: 540px) {
+@media (max-width: 600px) {
   .mast:has(.view-switch) .room-title {
     display: none;
   }
   .view-switch {
     margin-inline: auto;
   }
+}
+@media (max-width: 540px) {
   .view-switch button {
     padding-inline: 11px;
     font-size: 13px;
   }
-  .mast .view-switch .ic,
-  .mast .highlight-switch span {
+  .mast .view-switch .ic {
     display: none;
   }
   .discussion .mast:has(.view-switch) {
     gap: 4px;
     padding-inline: 10px;
   }
-  .discussion .mast > :is(.highlight-switch, .strength-trigger) {
+  .discussion .mast > .highlight-switch {
+    gap: 4px;
     padding: 0;
-    width: 34px;
+    min-height: 40px;
+  }
+  .discussion .mast > :is(.strength-trigger, .tool) {
+    padding: 0;
+    width: 40px;
+    min-height: 40px;
   }
   .summary-author {
     gap: 6px;

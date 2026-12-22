@@ -14,9 +14,77 @@
 .start h1,
 .centered h1 {
   font-weight: 610;
-  font-size: 32px;
+  font-size: 30px;
   text-align: center;
-  margin-bottom: 30px;
+  margin-bottom: 24px;
+}
+.start h1:has(+ .start-guide) {
+  margin-bottom: 8px;
+}
+.start-guide {
+  margin-bottom: 26px;
+  color: var(--second);
+  font-size: 15px;
+  text-align: center;
+  text-wrap: balance;
+}
+.start-options {
+  width: 100%;
+  padding: 5px 3px 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0 10px;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--hint);
+}
+.start-options > span {
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.route-badge {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--blue-ink);
+  gap: 5px;
+}
+.route-badge span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-option,
+.start-options .route-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px;
+  margin-right: -7px;
+  min-height: 36px;
+  color: var(--second);
+  cursor: pointer;
+  border-radius: 7px;
+}
+.review-option input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ink);
+  cursor: inherit;
+}
+.review-option:has(:checked) {
+  color: var(--ink);
+  font-weight: 550;
+}
+.review-option:where(:not(:has(:disabled))):hover {
+  background: var(--soft);
+}
+.review-option:has(:disabled),
+.start-options .route-badge:disabled {
+  cursor: default;
+  color: var(--inactive);
 }
 .centered p {
   margin-bottom: 15px;
@@ -213,8 +281,8 @@
 .starter textarea {
   flex: 0 0 100%;
   min-height: 51px;
-  font-size: 17px;
-  line-height: 1.65;
+  font-size: 16px;
+  line-height: 1.6;
 }
 .people {
   border: 0;
@@ -230,8 +298,8 @@
   max-width: 100%;
   overflow-wrap: anywhere;
   border: 1px solid var(--line);
-  height: 33px;
-  font-size: 13px;
+  height: 36px;
+  font-size: 13.5px;
   font-weight: 490;
   padding: 0 10px;
   color: var(--hint);
@@ -268,17 +336,6 @@
 }
 .quoting input {
   font-size: 15px;
-}
-.route-badge {
-  min-width: 0;
-  max-width: 100%;
-  color: var(--blue-ink);
-  gap: 5px;
-}
-.route-badge span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .loading.compact {
   width: 100%;

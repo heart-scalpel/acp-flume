@@ -167,7 +167,7 @@
 }
 .workspace:has(.home-history .session-row) .start {
   margin-block: clamp(12px, 6dvh, 66px) 0;
-  padding-bottom: 55px;
+  padding-bottom: 20px;
 }
 .rail-actions button:first-child {
   border: 1px solid var(--line);

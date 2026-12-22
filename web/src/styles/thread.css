@@ -127,10 +127,10 @@
   padding: 0;
 }
 .prose mark {
-  background: var(--mark);
+  background: var(--quote-mark);
   border-radius: 3px;
   color: inherit;
-  box-shadow: 0 2px 0 var(--mark);
+  box-shadow: 0 2px 0 var(--quote-mark);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -140,24 +140,25 @@
     background 0.16s,
     box-shadow 0.16s;
 }
-.prose mark[data-quote]:hover {
-  background: var(--focus);
-  box-shadow: 0 2px 0 var(--focus);
+.prose mark[data-quote]:where(:hover) {
+  background: var(--quote-active);
+  box-shadow: 0 2px 0 var(--quote-active);
 }
 .prose mark[data-quote]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .prose mark[data-focused] {
-  background: var(--focus);
+  --arrival: var(--quote-line);
+  background: var(--quote-active);
   color: var(--ink);
-  box-shadow: 0 2px 0 var(--accent);
+  box-shadow: 0 2px 0 var(--quote-line);
   animation: arrive 1.6s var(--easing);
 }
 @keyframes arrive {
   0%,
   35% {
-    outline: 3px solid var(--accent);
+    outline: 3px solid var(--arrival, var(--accent));
     outline-offset: 3px;
   }
   100% {
@@ -207,7 +208,7 @@ blockquote {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--hint);
 }
 .points h3 {
@@ -274,6 +275,9 @@ blockquote {
   font-weight: 500;
   font-size: 13px;
 }
+.sources li + li .reason {
+  margin-top: 9px;
+}
 .sources:has(.reason) :is(.reference, .unmatched) {
   margin-left: 30px;
   width: calc(100% - 30px);
@@ -313,7 +317,7 @@ blockquote {
   overflow: hidden;
 }
 .reference > .ic:last-child {
-  color: var(--inactive);
+  color: var(--hint);
 }
 .reference:hover {
   background: var(--soft);

@@ -27,6 +27,9 @@
   --sheet: #eff4ff;
   --mark: #e8efff;
   --focus: #a6c3ff;
+  --quote-mark: #ffeb86;
+  --quote-active: #ffcf43;
+  --quote-line: #9a5706;
   --shadow: 0 4px 22px #18181b0b, 0 1px 4px #18181b04;
   --hover: #333337;
   --inactive: #b0b0b8;

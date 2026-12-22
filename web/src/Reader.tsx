@@ -240,17 +240,19 @@ export function Reader({
                   总结
                 </button>
               </fieldset>
-              {!!highlights?.size && (
+              {!reviewing && !!highlights?.size && (
                 <button
                   type="button"
-                  aria-label="原文高亮"
-                  title="高亮总结引用的原话"
+                  aria-label="标出引文"
+                  title="在讨论中标出总结引用的原话"
                   aria-pressed={highlight}
                   className="highlight-switch"
                   onClick={() => setHighlight(!highlight)}
                 >
-                  <Icon name="highlight" size={16} />
-                  <span>原文高亮</span>
+                  <span>
+                    <span className="highlight-verb">标出</span>引文
+                  </span>
+                  <span className="switch-track" aria-hidden="true" />
                 </button>
               )}
             </>

@@ -134,16 +134,33 @@
   font-weight: 520;
 }
 .mast .highlight-switch {
-  color: var(--hint);
+  color: var(--second);
   justify-self: end;
   flex: none;
+  white-space: nowrap;
 }
-.mast .highlight-switch[aria-pressed="true"] {
-  background: var(--sheet);
-  color: var(--blue-ink);
+.switch-track {
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  transition: background 0.16s;
 }
-.mast .highlight-switch[aria-pressed="true"]:hover {
-  background: var(--mark);
+.switch-track::after {
+  content: "";
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: transform 0.16s var(--easing);
+}
+.highlight-switch[aria-pressed="true"] .switch-track {
+  background: var(--accent);
+}
+.highlight-switch[aria-pressed="true"] .switch-track::after {
+  transform: translateX(12px);
 }
 .view-switch {
   border: 0;

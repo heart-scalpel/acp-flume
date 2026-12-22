@@ -99,7 +99,7 @@ export function App() {
             </span>
             {views}
             {compact && <Harnesses agents={agents} compact />}
-            {compact && <Tool name="write" label="新讨论" onClick={start} />}
+            {compact && <Tool name="write" label="新会话" onClick={start} />}
           </>
         )}
       </header>
@@ -128,7 +128,7 @@ export function App() {
         )}
         {failure ? (
           <main className="centered">
-            <h1>暂时无法打开讨论</h1>
+            <h1>暂时无法打开会话</h1>
             <Retry message={failure.message} retry={retry} />
           </main>
         ) : !workspace.data || (!starting && !room) ? (

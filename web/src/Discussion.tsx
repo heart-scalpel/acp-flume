@@ -70,13 +70,14 @@ function Findings({
   newer?: ChatTurn
 }) {
   const { active, follow } = useReading()
+  const hasSources = summary.points.some((point) => point.citations.some((cite) => cite.answer))
   return (
     <>
       {!!summary.points.length && (
         <section className="points" aria-label="结论要点">
           <header className="points-heading">
             <h3>结论要点</h3>
-            <span>Codex 归纳，页面仅核对引文</span>
+            <span>{hasSources ? "点引文看原话 · 判断来自 Codex" : "Codex 归纳，暂无可定位的原话"}</span>
           </header>
           {summary.points.map((item) => (
             <div
@@ -193,7 +194,7 @@ function SummaryBody({ item }: { item: Timeline["summaries"][number] }) {
         Codex
         <time dateTime={new Date(when).toISOString()}>{day === time ? time : `${day} ${time}`}</time>
         <button type="button" onClick={() => follow({ answer: turn.id, label: `第 ${item.number} 轮总结` })}>
-          定位原文 <Icon name="openLink" size={15} />
+          在讨论中查看 <Icon name="openLink" size={15} />
         </button>
       </div>
       {later.length > 0 ? (

@@ -98,7 +98,7 @@ export function QuoteCard({
           </button>
         </section>
       ))}
-      <footer>高亮表示找到了原话，判断来自 Codex。</footer>
+      <footer>引文只标明出处，结论由 Codex 归纳。</footer>
     </div>
   )
 }

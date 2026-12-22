@@ -26,9 +26,9 @@ function Destination({ id }: { id: string }) {
   return <AgentIcon agent={id} size={17} />
 }
 function caption(draft: Draft) {
-  if (!draft.members.length) return "请选择一位或多位助手"
+  if (!draft.members.length) return "选好助手后即可发送"
   if (draft.members.length === 1) return `与 ${nameOf(draft.members[0] ?? "")} 单独对话`
-  return draft.hosted ? "成员共享讨论，Codex 主持两轮互评后综合" : "成员共享讨论，各自回答，由 Codex 综合"
+  return draft.hosted ? "Codex 主持互评后总结" : `${draft.members.length} 位分别回答，Codex 总结`
 }
 export function Composer({
   agents,
@@ -68,7 +68,7 @@ export function Composer({
       : tooLong
         ? "问题和上下文合计不能超过 15,000 字"
         : missing
-          ? "此助手未启用，请新建讨论或更换助手。"
+          ? "此助手未启用，请新建会话或更换助手。"
           : unresolved
             ? "请在 @ 后输入成员名和空格，或直接选择接收人。"
             : null
@@ -157,6 +157,7 @@ export function Composer({
   const menu: Action[] = [
     { label: context ? "编辑上下文" : "补充上下文", icon: "clip", run: () => showContext(true) },
   ]
+  const toggleHosted = () => edit({ hosted: !draft.hosted })
   if (starting && group) menu.push({ label: "设置讨论标题", icon: "write", run: () => showTitle(true) })
   if (group)
     menu.push(
@@ -164,7 +165,7 @@ export function Composer({
         ? {
             label: "Codex 主持两轮互评",
             icon: "discuss",
-            run: () => edit({ hosted: !draft.hosted }),
+            run: toggleHosted,
             pressed: draft.hosted,
           }
         : {
@@ -183,7 +184,12 @@ export function Composer({
     })
   }
   menu.push(...actions)
-  const route = chooseRoute && draft.route.id !== "web" ? draft.route : undefined
+  const routeButton = chooseRoute && (starting || draft.route.id !== "web") && (
+    <button type="button" className="route-badge" onClick={chooseRoute} disabled={sending || offline}>
+      <Icon name="route" size={14} />
+      <span>{draft.route.id === "web" ? "回传到 Codex" : `回传至 ${draft.route.title}`}</span>
+    </button>
+  )
   const hint = revise
     ? draft.hosted
       ? "新一轮由 Codex 主持两轮互评"
@@ -197,14 +203,16 @@ export function Composer({
           : `全员可见，仅 ${nameOf(to)} 回答`
   const agent = nameOf(members[0] ?? "")
   const placeholder = starting
-    ? "写下想讨论的问题…"
+    ? "写下问题、任务或方案…"
     : hasProject
       ? "在临时目录中追问，操作项目请回到 Codex。"
       : session
         ? `向 ${agent} 追问…`
         : revise
           ? "写下本轮新要求…"
-          : "继续讨论…"
+          : to === "none"
+            ? "补充或 @助手…"
+            : "继续追问…"
   return (
     <>
       <div className={starting ? "composer starter" : "composer"} ref={wrap}>
@@ -306,7 +314,7 @@ export function Composer({
           <textarea
             ref={field}
             rows={1}
-            aria-label="讨论输入框"
+            aria-label="消息输入框"
             maxLength={8000}
             value={question}
             placeholder={placeholder}
@@ -333,7 +341,8 @@ export function Composer({
                 <button
                   key={a.name}
                   type="button"
-                  title={modeOf(a)}
+                  className={a.name === "codex" && agents.length > 1 ? "direct" : undefined}
+                  title={a.name === "codex" ? `只问 Codex · ${modeOf(a)}` : modeOf(a)}
                   aria-pressed={members.includes(a.name)}
                   disabled={
                     sending || (!members.includes(a.name) && members.length >= 6 && a.name !== "codex")
@@ -344,7 +353,7 @@ export function Composer({
                   }}
                 >
                   <AgentIcon agent={a.name} size={17} />
-                  {nameOf(a.name)}
+                  {a.name === "codex" && agents.length > 1 ? "只问 Codex" : nameOf(a.name)}
                   {members.includes(a.name) && <Icon name="check" size={13} />}
                 </button>
               ))}
@@ -383,23 +392,31 @@ export function Composer({
         ) : question.length === 8000 ? (
           <p className="limit">已达到 8,000 字上限</p>
         ) : null}
-        {(starting || route || (topic && (revise || draft.change || !!question))) && (
+        {!starting && (routeButton || (topic && (revise || draft.change || !!question))) && (
           <div className="who-caption" role="status">
-            {starting ? caption(draft) : topic ? hint : null}
-            {route && (
-              <button
-                type="button"
-                className="route-badge"
-                onClick={chooseRoute}
-                disabled={sending || offline}
-              >
-                <Icon name="route" size={13} />
-                <span>回传至 {route.title}</span>
-              </button>
-            )}
+            {topic ? hint : null}
+            {routeButton}
           </div>
         )}
       </div>
+      {starting && (
+        <div className="start-options">
+          <span role="status">{caption(draft)}</span>
+          {group && (
+            <label className="review-option">
+              <input
+                type="checkbox"
+                aria-label="Codex 主持两轮互评"
+                checked={draft.hosted}
+                disabled={sending}
+                onChange={toggleHosted}
+              />
+              互评两轮
+            </label>
+          )}
+          {routeButton}
+        </div>
+      )}
       {contextOpen && (
         <ContextDialog
           initial={context}

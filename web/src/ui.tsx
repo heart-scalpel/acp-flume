@@ -208,7 +208,7 @@ export function Retry({
 }
 export function Loading({ compact = false }: { compact?: boolean }) {
   return (
-    <div className={compact ? "loading compact" : "loading"} role="status" aria-label="正在加载讨论">
+    <div className={compact ? "loading compact" : "loading"} role="status" aria-label="正在加载会话">
       <div />
       <div />
       <div />

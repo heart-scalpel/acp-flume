@@ -159,9 +159,9 @@ export function Sidebar({
         />
       </div>
       <div className="rail-actions">
-        <button type="button" aria-label="新讨论" title="新讨论" onClick={start}>
+        <button type="button" aria-label="新会话" title="新会话" onClick={start}>
           <Icon name="write" size={17} />
-          {!collapsed && "新讨论"}
+          {!collapsed && "新会话"}
         </button>
         <button
           type="button"

@@ -143,7 +143,10 @@ export function Conversation(props: Props) {
     <>
       {!room ? (
         <main className="start">
-          <h1>想讨论什么？</h1>
+          <h1>想解决什么问题？</h1>
+          {agents.filter((agent) => agent.name !== "codex").length > 1 && (
+            <p className="start-guide">选一位单独问，选多位对照观点和依据。</p>
+          )}
           {editor}
         </main>
       ) : (
